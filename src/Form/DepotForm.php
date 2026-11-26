@@ -344,20 +344,33 @@ class DepotForm extends FormBase {
     // Get Media Directories vocabulary ID.
     $vocabulary_id = $this->getMediaDirectoriesVocabulary();
 
-    // Storage scheme selection only (public/private).
+    // Storage scheme selection.
     $base_dir_value = $depot ? $depot->base_directory : 'public://';
-    $current_scheme = strpos($base_dir_value, 'private://') === 0 ? 'private' : 'public';
+    if (strpos($base_dir_value, 'albumav://') === 0) {
+      $current_scheme = 'albumav';
+    }
+    elseif (strpos($base_dir_value, 'private://') === 0) {
+      $current_scheme = 'private';
+    }
+    else {
+      $current_scheme = 'public';
+    }
+
+    $storage_options = [
+      'public' => $this->t('Public files (public://) - visible to all users'),
+      'private' => $this->t('Private files (private://) - requires download permission'),
+    ];
+    if ($this->moduleHandler->moduleExists('media_album_s3')) {
+      $storage_options['albumav'] = $this->t('Album files (albumav://) - private S3, served through Drupal');
+    }
 
     $form['directories']['storage_scheme'] = [
       '#type' => 'radios',
       '#title' => $this->t('Storage location'),
-      '#options' => [
-        'public' => $this->t('Public files (public://) - visible to all users'),
-        'private' => $this->t('Private files (private://) - requires download permission'),
-      ],
+      '#options' => $storage_options,
       '#default_value' => $current_scheme,
       '#required' => TRUE,
-      '#description' => $this->t('Choose where to store the media files.'),
+      '#description' => $this->t('Choose where to store the media files. Album files require the Media Album S3 module and are never exposed through a direct S3 URL.'),
     ];
 
     // CASE 1: media_directories is ENABLED.
@@ -425,14 +438,14 @@ class DepotForm extends FormBase {
     // CASE 2: media_directories is DISABLED.
     else {
       // Base directory path (required when media_directories is disabled).
-      $base_path_value = $depot ? str_replace(['public://', 'private://'], '', $depot->base_directory) : 'media-drop';
+      $base_path_value = $depot ? str_replace(['public://', 'private://', 'albumav://'], '', $depot->base_directory) : 'media-drop';
       $form['directories']['base_directory_path'] = [
         '#type' => 'textfield',
         '#title' => $this->t('Base directory path'),
         '#default_value' => $base_path_value,
         '#required' => TRUE,
         '#maxlength' => 255,
-        '#description' => $this->t('Example: media-drop<br>This is the base directory for all uploads. Do not include the scheme (public:// or private://).'),
+        '#description' => $this->t('Example: media-drop<br>This is the base directory for all uploads. Do not include the scheme (public://, private:// or albumav://).'),
       ];
 
       // Container for jstree directory selector.
@@ -560,6 +573,9 @@ class DepotForm extends FormBase {
 
     if (empty($scheme)) {
       $form_state->setErrorByName('directories][storage_scheme', $this->t('Please select a storage location.'));
+    }
+    elseif ($scheme === 'albumav' && !$this->moduleHandler->moduleExists('media_album_s3')) {
+      $form_state->setErrorByName('directories][storage_scheme', $this->t('Album storage requires the Media Album S3 module.'));
     }
 
     $vocabulary_id = $this->getMediaDirectoriesVocabulary();

@@ -19,6 +19,8 @@ use Symfony\Component\HttpFoundation\RequestStack;
 use Drupal\Core\Access\AccessResult;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
+use Drupal\media_album_av_common\Service\AlbumMediaManager;
+use Drupal\media_album_av_common\Service\AlbumStorageResolver;
 use Drupal\media_album_av_common\Service\DirectoryService;
 use Drupal\media_drop\Service\NotificationService;
 use Psr\Log\LoggerInterface;
@@ -129,6 +131,20 @@ class UploadController extends ControllerBase {
   protected $messenger;
 
   /**
+   * The album storage resolver.
+   *
+   * @var \Drupal\media_album_av_common\Service\AlbumStorageResolver
+   */
+  protected $albumStorageResolver;
+
+  /**
+   * The album media manager.
+   *
+   * @var \Drupal\media_album_av_common\Service\AlbumMediaManager
+   */
+  protected $albumMediaManager;
+
+  /**
    * Constructs a new UploadController.
    */
   public function __construct(
@@ -146,6 +162,8 @@ class UploadController extends ControllerBase {
     DirectoryService $directory_service,
     LoggerInterface $logger,
     MessengerInterface $messenger,
+    AlbumStorageResolver $album_storage_resolver,
+    AlbumMediaManager $album_media_manager,
   ) {
     $this->database = $database;
     $this->entityTypeManager = $entity_type_manager;
@@ -161,6 +179,8 @@ class UploadController extends ControllerBase {
     $this->directoryService = $directory_service;
     $this->logger = $logger;
     $this->messenger = $messenger;
+    $this->albumStorageResolver = $album_storage_resolver;
+    $this->albumMediaManager = $album_media_manager;
   }
 
   /**
@@ -182,6 +202,8 @@ class UploadController extends ControllerBase {
       $container->get('media_album_av_common.directory_service'),
       $container->get('logger.factory')->get('media_drop'),
       $container->get('messenger'),
+      $container->get('media_album_av_common.album_storage_resolver'),
+      $container->get('media_album_av_common.album_media_manager'),
     );
   }
 
@@ -424,10 +446,19 @@ class UploadController extends ControllerBase {
     $photo_settings = $this->directoryService->getMediaSourceFieldSettings($depot->default_media_type);
     $video_settings = $this->directoryService->getMediaSourceFieldSettings($depot->video_media_type);
 
+    // Optional album context: when the deposit is opened from an album, the
+    // per-album storage policy (scheme + directory) wins over the depot one.
+    $album_id = $this->getAlbumIdFromRequest($this->requestStack->getCurrentRequest());
+    $album_query = $album_id !== NULL ? ['query' => ['album_id' => $album_id]] : [];
+    $album_policy = $this->albumStorageResolver->resolve($album_id);
+
     // Pass settings to JavaScript.
     $build['#attached']['drupalSettings']['media_drop'] = [
       'depot_token' => $depot_token,
       'depot_name' => $depot->name,
+      'album_id' => $album_id,
+      'storage_scheme' => $album_policy['scheme'],
+      'thumbnail_storage' => $album_policy['thumbnail_storage'],
       'max_file_size' => max(
         (int) $photo_settings['max_filesize'],
         (int) $video_settings['max_filesize']
@@ -435,8 +466,8 @@ class UploadController extends ControllerBase {
       'max_photo_size' => (int) $photo_settings['max_filesize'] ?: 50,
       'max_video_size' => (int) $video_settings['max_filesize'] ?: 250,
       'accepted_files' => $accepted_files,
-      'upload_url' => Url::fromRoute('media_drop.ajax_upload', ['depot_token' => $depot_token])->toString(),
-      'check_duplicate_url' => Url::fromRoute('media_drop.ajax_check_duplicate', ['depot_token' => $depot_token])->toString(),
+      'upload_url' => Url::fromRoute('media_drop.ajax_upload', ['depot_token' => $depot_token], $album_query)->toString(),
+      'check_duplicate_url' => Url::fromRoute('media_drop.ajax_check_duplicate', ['depot_token' => $depot_token], $album_query)->toString(),
       'create_folder_url' => Url::fromRoute('media_drop.ajax_create_folder', ['depot_token' => $depot_token])->toString(),
       'list_folders_url' => Url::fromRoute('media_drop.ajax_list_folders', ['depot_token' => $depot_token])->toString(),
       'list_media_url' => Url::fromRoute('media_drop.ajax_list_media', ['depot_token' => $depot_token])->toString(),
@@ -489,13 +520,14 @@ class UploadController extends ControllerBase {
 
     // Sanitize username for use as folder name.
     $safe_user_name = preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($user_name));
+    $safe_subfolder = !empty($subfolder) ? preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($subfolder)) : NULL;
 
-    // Build destination path.
-    $destination = $depot->base_directory . '/' . $safe_user_name;
-    if (!empty($subfolder)) {
-      $safe_subfolder = preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($subfolder));
-      $destination .= '/' . $safe_subfolder;
-    }
+    // Build destination path from the taxonomy tree: the taxonomy hierarchy
+    // IS the directory hierarchy. The depot term is the root, then the user
+    // folder, then the optional subfolder. When an album context is provided,
+    // the album's storage scheme and directory take precedence.
+    $album_id = $this->getAlbumIdFromRequest($request);
+    $destination = $this->resolveUploadDestination($depot, $album_id, $safe_user_name, $safe_subfolder);
 
     // Check if we can write to destination.
     try {
@@ -678,6 +710,20 @@ class UploadController extends ControllerBase {
 
         $media->save();
 
+        // If an album context is present, attach the media to the album.
+        if ($album_id !== NULL) {
+          try {
+            $this->albumMediaManager->addMediaToAlbum($media->id(), $album_id);
+          }
+          catch (\Exception $e) {
+            $this->logger->warning('Could not attach media @mid to album @aid: @msg', [
+              '@mid' => $media->id(),
+              '@aid' => $album_id,
+              '@msg' => $e->getMessage(),
+            ]);
+          }
+        }
+
         // Record the upload in the tracking table.
         $session_id = $this->getSessionId();
         $this->database->insert('media_drop_uploads')
@@ -816,12 +862,13 @@ class UploadController extends ControllerBase {
     }
 
     $safe_user_name = preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($user_name));
-    $user_directory = $this->fileSystem->realpath($depot->base_directory . '/' . $safe_user_name);
+    // Keep the stream wrapper URI: realpath() is FALSE for albumav://.
+    $user_directory = $depot->base_directory . '/' . $safe_user_name;
 
     $folders = [];
     if (is_dir($user_directory)) {
-      $files = scandir($user_directory);
-      foreach ($files as $file) {
+      $files = @scandir($user_directory);
+      foreach ((array) $files as $file) {
         if ($file !== '.' && $file !== '..' && is_dir($user_directory . '/' . $file)) {
           // For simplicity, we use the sanitized name as both value and text.
           $folders[] = [
@@ -863,7 +910,12 @@ class UploadController extends ControllerBase {
     $safe_user_name = preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($user_name));
     $safe_folder_name = preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($folder_name));
 
-    $destination = $depot->base_directory . '/' . $safe_user_name . '/' . $safe_folder_name;
+    // Build destination path from the taxonomy tree: the taxonomy hierarchy
+    // IS the directory hierarchy.
+    $destination = $this->buildTaxonomyDestination($depot, $safe_user_name, $safe_folder_name);
+    if ($destination === NULL) {
+      $destination = $depot->base_directory . '/' . $safe_user_name . '/' . $safe_folder_name;
+    }
 
     try {
       $this->fileSystem->prepareDirectory($destination, FileSystemInterface::CREATE_DIRECTORY | FileSystemInterface::MODIFY_PERMISSIONS);
@@ -1208,13 +1260,12 @@ class UploadController extends ControllerBase {
       return new JsonResponse(['error' => $this->t('Missing required parameters.')], 400);
     }
 
-    // Build destination path (same logic as upload)
+    // Build destination path (same logic as upload), including the optional
+    // album context so duplicate detection matches the real upload location.
     $safe_user_name = preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($user_name));
-    $destination = $depot->base_directory . '/' . $safe_user_name;
-    if (!empty($subfolder)) {
-      $safe_subfolder = preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($subfolder));
-      $destination .= '/' . $safe_subfolder;
-    }
+    $safe_subfolder = !empty($subfolder) ? preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($subfolder)) : NULL;
+    $album_id = $this->getAlbumIdFromRequest($request);
+    $destination = $this->resolveUploadDestination($depot, $album_id, $safe_user_name, $safe_subfolder);
 
     $destination_uri = $destination . '/' . $filename;
 
@@ -1321,15 +1372,16 @@ class UploadController extends ControllerBase {
         // Always check the actual file URI location, not just the depot directory.
         // This prevents deletion of media that have been added to albums with different paths.
         $file_exists = FALSE;
+        $file_uri = '';
         $field_values = $media->get($source_field)->getValue();
 
         if (!empty($field_values)) {
           $file_entity = $media->get($source_field)->entity;
           if ($file_entity) {
             $file_uri = $file_entity->getFileUri();
-            $file_path = $this->fileSystem->realpath($file_uri);
-
-            if (file_exists($file_path)) {
+            // file_exists() works with stream wrappers; realpath() returns
+            // FALSE for albumav:// and would make us delete valid media.
+            if (file_exists($file_uri)) {
               $file_exists = TRUE;
             }
           }
@@ -1338,7 +1390,7 @@ class UploadController extends ControllerBase {
         // If file doesn't exist, delete the media and tracking record.
         if (!$file_exists) {
           $this->logger->info('Deleting media with missing file for upload ID: ' . $upload->id .
-           ' bundle: ' . $media->bundle() . ' name: ' . $media->label() . ' path: ' . $file_path);
+           ' bundle: ' . $media->bundle() . ' name: ' . $media->label() . ' uri: ' . $file_uri);
           $media->delete();
           $this->database->delete('media_drop_uploads')
             ->condition('id', $upload->id)
@@ -1360,6 +1412,103 @@ class UploadController extends ControllerBase {
         ['@count' => $deletedCount, '@depot' => $depot->id]
       );
     }
+  }
+
+  /**
+   * Builds the upload destination from the taxonomy directory tree.
+   *
+   * Rule: the taxonomy hierarchy IS the directory hierarchy. The depot term
+   * is the root, then the user folder, then the optional subfolder.
+   *
+   * @param object $depot
+   *   The depot row.
+   * @param string $safe_user_name
+   *   The sanitized user folder name.
+   * @param string|null $safe_subfolder
+   *   The sanitized subfolder name, if any.
+   *
+   * @return string|null
+   *   The destination URI, or NULL when media_directories is unavailable.
+   */
+  protected function buildTaxonomyDestination($depot, string $safe_user_name, ?string $safe_subfolder = NULL): ?string {
+    if (!$this->moduleHandler->moduleExists('media_directories')) {
+      return NULL;
+    }
+
+    $scheme = \Drupal\Core\StreamWrapper\StreamWrapperManager::getScheme($depot->base_directory) ?: 'public';
+    $parts = [];
+
+    $depot_path = $this->directoryService->buildDirectoryPathFromTerm(!empty($depot->media_directory) ? (int) $depot->media_directory : NULL);
+    if ($depot_path !== '') {
+      $parts[] = $depot_path;
+    }
+    $parts[] = $safe_user_name;
+    if (!empty($safe_subfolder)) {
+      $parts[] = $safe_subfolder;
+    }
+
+    return $scheme . '://' . implode('/', $parts);
+  }
+
+  /**
+   * Extracts a positive album id from the current request.
+   */
+  protected function getAlbumIdFromRequest(?Request $request): ?int {
+    if (!$request) {
+      return NULL;
+    }
+    $value = $request->query->get('album_id') ?? $request->request->get('album_id');
+    return is_numeric($value) && (int) $value > 0 ? (int) $value : NULL;
+  }
+
+  /**
+   * Resolves the upload destination, honouring an optional album context.
+   *
+   * Priority for the storage scheme:
+   * 1. album context (per-album field, then global default),
+   * 2. depot base_directory scheme.
+   *
+   * Priority for the directory: the album's preferred directory when set,
+   * otherwise the depot's taxonomy directory.
+   */
+  protected function resolveUploadDestination($depot, ?int $album_id, string $safe_user_name, ?string $safe_subfolder = NULL): string {
+    $scheme = NULL;
+    $base_path = NULL;
+
+    if ($album_id !== NULL) {
+      $policy = $this->albumStorageResolver->resolve($album_id);
+      $scheme = $policy['scheme'];
+      if (!empty($policy['directory_tid']) && $this->moduleHandler->moduleExists('media_directories')) {
+        $base_path = $this->directoryService->buildDirectoryPathFromTerm((int) $policy['directory_tid']);
+      }
+    }
+
+    if ($base_path === NULL && $this->moduleHandler->moduleExists('media_directories')) {
+      $base_path = $this->directoryService->buildDirectoryPathFromTerm(
+        !empty($depot->media_directory) ? (int) $depot->media_directory : NULL
+      );
+    }
+
+    if ($base_path === NULL) {
+      // Legacy fallback: keep the depot base directory as the root.
+      $base_path = \Drupal\Core\StreamWrapper\StreamWrapperManager::getTarget($depot->base_directory) ?: '';
+    }
+
+    if ($scheme === NULL) {
+      $scheme = \Drupal\Core\StreamWrapper\StreamWrapperManager::getScheme($depot->base_directory) ?: 'public';
+    }
+
+    $parts = [];
+    $base_path = trim((string) $base_path, '/');
+    if ($base_path !== '') {
+      $parts[] = $base_path;
+    }
+    $parts[] = $safe_user_name;
+    if (!empty($safe_subfolder)) {
+      $parts[] = $safe_subfolder;
+    }
+
+    return $scheme . '://' . implode('/', $parts);
   }
 
   /**

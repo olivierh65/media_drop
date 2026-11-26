@@ -1101,6 +1101,7 @@ display:
           responsive: 1
           use_actions: 1
           use_save_reorg: 0
+          use_global_actions: 1
           field_mapping:
             thumbnail:
               enabled: 1
