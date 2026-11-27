@@ -834,10 +834,10 @@ display:
             first: '« Premier'
             last: 'Dernier »'
           expose:
-            items_per_page: false
+            items_per_page: true
             items_per_page_label: 'Éléments par page'
             items_per_page_options: '10, 25, 50, 100'
-            items_per_page_options_all: false
+            items_per_page_options_all: true
             items_per_page_options_all_label: '- Tout -'
             offset: false
             offset_label: Décalage
@@ -1101,7 +1101,6 @@ display:
           responsive: 1
           use_actions: 1
           use_save_reorg: 0
-          use_global_actions: 1
           field_mapping:
             thumbnail:
               enabled: 1
@@ -1125,6 +1124,7 @@ display:
             counter: media-light-table-group-selection-counter
             saveButton: media-light-table-save-button
             thumbnail: media-light-table-thumbnail
+          use_global_actions: '1'
       row:
         type: fields
         options:
