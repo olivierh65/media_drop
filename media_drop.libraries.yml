@@ -21,12 +21,6 @@ upload_interface:
     - core/drupal.announce
     - media_drop/dropzone
 
-media-info:
-  version: 1.x
-  css:
-    theme:
-      css/media-info.css: {}
-
 media-drop:
   version: 1.x
   css:

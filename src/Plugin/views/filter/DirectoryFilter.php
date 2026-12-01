@@ -85,18 +85,6 @@ class DirectoryFilter extends FilterPluginBase {
       '#default_value' => $this->value,
     ];
 
-    /* $form['include_children'] = [
-    '#type'          => 'select',
-    '#title'         => $this->t('Inclure les sous-répertoires'),
-    '#options'       => [
-    '1' => $this->t('Oui'),
-    '0' => $this->t('Non'),
-    ],
-    '#default_value' => $arg_include_children ?? $exposed_input['include_children'] ?? '1',
-    '#prefix'        => '<div class="include-children-wrapper">',
-    '#suffix'        => '</div>',
-    ]; */
-
     $form['#attached']['library'][] = 'media_drop/media-drop';
   }
 

@@ -99,16 +99,6 @@ function media_drop_views_data() {
     ],
   ];
 
-   // On attache le filtre à la table media_field_data
-  // car c’est elle qui contient le champ directory.
-  /* $data['media_field_data']['include_children'] = [
-    'title' => t('Inclure les sous-répertoires'),
-    'help' => t('Inclure les médias contenus dans les sous-répertoires.'),
-    'filter' => [
-      'id' => 'media_directory_include_children',
-    ],
-  ]; */
-
   $data['media_field_data']['directory_with_children'] = [
     'title'  => t('Répertoire (avec sous-répertoires)'),
     'help'   => t('Filtre par répertoire, avec option d\'inclusion des sous-répertoires.'),
@@ -123,13 +113,13 @@ function media_drop_views_data() {
       'help'  => t('Filtre contextuel par répertoire. Format : TID ou TID:1 pour inclure les sous-répertoires.'),
     ],
   ];
-$data['views']['include_children'] = [
-  'title'  => t('Inclure les sous-répertoires'),
-  'help'   => t('Inclure ou non les médias des sous-répertoires.'),
-  'filter' => [
-    'id' => 'include_children_filter',
-  ],
-];
+  $data['views']['include_children'] = [
+    'title'  => t('Inclure les sous-répertoires'),
+    'help'   => t('Inclure ou non les médias des sous-répertoires.'),
+    'filter' => [
+      'id' => 'include_children_filter',
+    ],
+  ];
 
   return $data;
 }
