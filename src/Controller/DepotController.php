@@ -77,9 +77,14 @@ class DepotController extends ControllerBase {
         ],
         'url' => [
           'data' => [
-            '#type' => 'html_tag',
-            '#tag' => 'code',
-            '#value' => $url,
+            '#type' => 'link',
+            '#title' => $url,
+            '#url' => Url::fromUri($url),
+            '#attributes' => [
+              'target' => '_blank',
+              'rel' => 'noopener',
+              'title' => $this->t('Open the public drop page'),
+            ],
           ],
         ],
         'uploads' => $upload_count,
