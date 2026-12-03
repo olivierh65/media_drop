@@ -390,6 +390,17 @@ class UploadController extends ControllerBase {
         '#attributes' => ['class' => ['media-drop-dropzone']],
       ];
 
+      // Folder hierarchy option for recursive drag & drop.
+      $build['dropzone']['preserve_hierarchy'] = [
+        '#type' => 'checkbox',
+        '#title' => $this->t('Preserve folder hierarchy'),
+        '#name' => 'preserve_hierarchy',
+        '#default_value' => FALSE,
+        '#attributes' => ['id' => 'preserve-hierarchy'],
+        '#description' => $this->t('When checked, the folder structure of dropped folders is recreated in Manage Media. When unchecked, all files are uploaded to the currently selected folder.'),
+        '#description_display' => 'after',
+      ];
+
       $build['dropzone']['form'] = [
         '#type' => 'html_tag',
         '#tag' => 'form',
@@ -508,6 +519,8 @@ class UploadController extends ControllerBase {
     $files = [];
     $user_name = $request->request->get('user_name');
     $subfolder = $request->request->get('subfolder', '');
+    $preserve_hierarchy = (bool) $request->request->get('preserve_hierarchy', FALSE);
+    $relative_path = $preserve_hierarchy ? (string) $request->request->get('relative_path', '') : '';
 
     // For anonymous users, the name is required.
     if ($this->currentUser()->isAnonymous() && empty($user_name)) {
@@ -520,7 +533,11 @@ class UploadController extends ControllerBase {
 
     // Sanitize username for use as folder name.
     $safe_user_name = preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($user_name));
-    $safe_subfolder = !empty($subfolder) ? preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($subfolder)) : NULL;
+
+    // Build the folder hierarchy from the optional dropdown subfolder and the
+    // relative path of a recursively uploaded folder (e.g. "Wedding/Day 1").
+    $folder_segments = $this->getUploadFolderSegments($subfolder, $relative_path);
+    $safe_subfolder = $folder_segments ?: NULL;
 
     // Build destination path from the taxonomy tree: the taxonomy hierarchy
     // IS the directory hierarchy. The depot term is the root, then the user
@@ -676,12 +693,8 @@ class UploadController extends ControllerBase {
         $directory_tid = NULL;
         // Handle Media Directories taxonomy assignment.
         if ($this->moduleHandler->moduleExists('media_directories')) {
-          // Auto-create the structure for user/subfolder in taxonomy.
-          $safe_subfolder = !empty($subfolder) ? preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($subfolder)) : NULL;
-
-          // This service call should ensure terms exist for user/subfolder and return the final term ID.
-          // NOTE: This assumes `ensureDirectoryTerm` returns the term ID.
-          // If it does not, that service needs to be modified to do so.
+          // Auto-create the structure for the user folder and each nested
+          // subfolder uploaded recursively.
           $directory_tid = $this->taxonomyService->ensureDirectoryTerm(
             $depot->id,
             $safe_user_name,
@@ -733,7 +746,7 @@ class UploadController extends ControllerBase {
             'uid' => $this->currentUser()->id(),
             'user_name' => $user_name,
             'session_id' => $session_id,
-            'subfolder' => $subfolder,
+            'subfolder' => substr($folder_segments ? implode('/', $folder_segments) : (string) $subfolder, 0, 255),
             'created' => $this->time->getRequestTime(),
           ])
           ->execute();
@@ -1255,6 +1268,8 @@ class UploadController extends ControllerBase {
     $file_size = $request->request->get('file_size');
     $user_name = $request->request->get('user_name');
     $subfolder = $request->request->get('subfolder', '');
+    $preserve_hierarchy = (bool) $request->request->get('preserve_hierarchy', FALSE);
+    $relative_path = $preserve_hierarchy ? (string) $request->request->get('relative_path', '') : '';
 
     if (empty($filename) || empty($file_size) || empty($user_name)) {
       return new JsonResponse(['error' => $this->t('Missing required parameters.')], 400);
@@ -1263,7 +1278,7 @@ class UploadController extends ControllerBase {
     // Build destination path (same logic as upload), including the optional
     // album context so duplicate detection matches the real upload location.
     $safe_user_name = preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($user_name));
-    $safe_subfolder = !empty($subfolder) ? preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($subfolder)) : NULL;
+    $safe_subfolder = $this->getUploadFolderSegments($subfolder, $relative_path) ?: NULL;
     $album_id = $this->getAlbumIdFromRequest($request);
     $destination = $this->resolveUploadDestination($depot, $album_id, $safe_user_name, $safe_subfolder);
 
@@ -1415,22 +1430,93 @@ class UploadController extends ControllerBase {
   }
 
   /**
+   * Builds the optional folder hierarchy for an upload.
+   *
+   * The optional dropdown subfolder is used as the first level, then the
+   * relative directory of a recursively uploaded folder is appended.
+   *
+   * @param string|array|null $subfolder
+   *   The selected subfolder (or an array of already sanitized segments).
+   * @param string $relative_path
+   *   The relative path of the uploaded file (e.g. "Day 1/DSC0001.jpg").
+   *
+   * @return array
+   *   The sanitized folder segments, in order.
+   */
+  protected function getUploadFolderSegments($subfolder, string $relative_path = ''): array {
+    $segments = $this->normalizePathSegments($subfolder);
+
+    $relative_path = str_replace('\\', '/', $relative_path);
+    $relative_path = ltrim($relative_path, '/');
+    if ($relative_path !== '') {
+      $directory = dirname($relative_path);
+      if ($directory !== '.' && $directory !== '') {
+        $segments = array_merge($segments, $this->normalizePathSegments($directory));
+      }
+    }
+
+    return $segments;
+  }
+
+  /**
+   * Sanitizes a folder path into safe path segments.
+   *
+   * Empty segments, "." and ".." are dropped to prevent path traversal. The
+   * depth is capped to avoid creating abusive directory trees.
+   *
+   * @param string|array|null $path
+   *   A path string or an array of path segments.
+   *
+   * @return array
+   *   The sanitized segments.
+   */
+  protected function normalizePathSegments($path): array {
+    if ($path === NULL || $path === '') {
+      return [];
+    }
+
+    $parts = is_array($path) ? $path : preg_split('#[\\\\/]+#', (string) $path);
+    $segments = [];
+
+    foreach ($parts as $part) {
+      $part = trim((string) $part);
+      if ($part === '' || $part === '.' || $part === '..') {
+        continue;
+      }
+
+      $safe = preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($part));
+      if ($safe === '' || $safe === '.' || $safe === '..') {
+        continue;
+      }
+
+      $segments[] = $safe;
+
+      // Protect against excessively deep folder structures.
+      if (count($segments) >= 32) {
+        break;
+      }
+    }
+
+    return $segments;
+  }
+
+  /**
    * Builds the upload destination from the taxonomy directory tree.
    *
    * Rule: the taxonomy hierarchy IS the directory hierarchy. The depot term
-   * is the root, then the user folder, then the optional subfolder.
+   * is the root, then the user folder, then the optional subfolder hierarchy.
    *
    * @param object $depot
    *   The depot row.
    * @param string $safe_user_name
    *   The sanitized user folder name.
-   * @param string|null $safe_subfolder
-   *   The sanitized subfolder name, if any.
+   * @param string|array|null $safe_subfolder
+   *   The sanitized subfolder name(s), if any.
    *
    * @return string|null
    *   The destination URI, or NULL when media_directories is unavailable.
    */
-  protected function buildTaxonomyDestination($depot, string $safe_user_name, ?string $safe_subfolder = NULL): ?string {
+  protected function buildTaxonomyDestination($depot, string $safe_user_name, $safe_subfolder = NULL): ?string {
     if (!$this->moduleHandler->moduleExists('media_directories')) {
       return NULL;
     }
@@ -1443,8 +1529,8 @@ class UploadController extends ControllerBase {
       $parts[] = $depot_path;
     }
     $parts[] = $safe_user_name;
-    if (!empty($safe_subfolder)) {
-      $parts[] = $safe_subfolder;
+    foreach ($this->normalizePathSegments($safe_subfolder) as $segment) {
+      $parts[] = $segment;
     }
 
     return $scheme . '://' . implode('/', $parts);
@@ -1471,7 +1557,7 @@ class UploadController extends ControllerBase {
    * Priority for the directory: the album's preferred directory when set,
    * otherwise the depot's taxonomy directory.
    */
-  protected function resolveUploadDestination($depot, ?int $album_id, string $safe_user_name, ?string $safe_subfolder = NULL): string {
+  protected function resolveUploadDestination($depot, ?int $album_id, string $safe_user_name, $safe_subfolder = NULL): string {
     $scheme = NULL;
     $base_path = NULL;
 
@@ -1504,8 +1590,8 @@ class UploadController extends ControllerBase {
       $parts[] = $base_path;
     }
     $parts[] = $safe_user_name;
-    if (!empty($safe_subfolder)) {
-      $parts[] = $safe_subfolder;
+    foreach ($this->normalizePathSegments($safe_subfolder) as $segment) {
+      $parts[] = $segment;
     }
 
     return $scheme . '://' . implode('/', $parts);

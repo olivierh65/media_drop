@@ -114,6 +114,14 @@
   margin-bottom: 1.5rem;
 }
 
+.media-drop-dropzone .form-item-preserve-hierarchy {
+  margin-bottom: 1.5rem;
+  padding: 0.75rem 1rem;
+  background: #f8f8f8;
+  border: 1px solid #ddd;
+  border-radius: 0.25rem;
+}
+
 .dropzone {
   border: 2px dashed #0087F7;
   border-radius: 0.3rem;

@@ -17,6 +17,7 @@ use Drupal\Core\Extension\ModuleExtensionList;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\media_album_av_common\Service\DirectoryService;
+use Drupal\media_drop\Service\DepotCleanupService;
 use Drupal\Core\Extension\ModuleHandlerInterface;
 use Psr\Log\LoggerInterface;
 use Drupal\Core\File\FileSystemInterface;
@@ -110,6 +111,13 @@ class DepotForm extends FormBase {
   protected $fileSystem;
 
   /**
+   * The depot cleanup service.
+   *
+   * @var \Drupal\media_drop\Service\DepotCleanupService
+   */
+  protected $cleanupService;
+
+  /**
    * Constructs a new DepotForm.
    */
   public function __construct(
@@ -125,6 +133,7 @@ class DepotForm extends FormBase {
     RendererInterface $renderer,
     LoggerInterface $logger,
     FileSystemInterface $file_system,
+    DepotCleanupService $cleanup_service,
   ) {
     $this->database = $database;
     $this->entityTypeManager = $entity_type_manager;
@@ -138,6 +147,7 @@ class DepotForm extends FormBase {
     $this->renderer = $renderer;
     $this->logger = $logger;
     $this->fileSystem = $file_system;
+    $this->cleanupService = $cleanup_service;
   }
 
   /**
@@ -156,7 +166,8 @@ class DepotForm extends FormBase {
     $container->get('module_handler'),
     $container->get('renderer'),
     $container->get('logger.factory')->get('media_drop'),
-    $container->get('file_system')
+    $container->get('file_system'),
+    $container->get('media_drop.depot_cleanup')
     );
 
   }
@@ -528,6 +539,32 @@ class DepotForm extends FormBase {
       ],
     ];
 
+    // Maintenance actions are only available for an existing depot.
+    if ($depot_id) {
+      $scan = $this->cleanupService->scanDepot($depot);
+
+      $form['maintenance'] = [
+        '#type' => 'fieldset',
+        '#title' => $this->t('Maintenance'),
+        '#description' => $this->t('Remove empty folders created by recursive uploads. The depot root folder and folders that still contain files are always preserved.'),
+      ];
+
+      $form['maintenance']['cleanup_summary'] = [
+        '#markup' => '<p>' . $this->t('Current directory: @files file(s), @directories folder(s).', [
+          '@files' => $scan['files'],
+          '@directories' => $scan['directories'],
+        ]) . '</p>',
+      ];
+
+      $form['maintenance']['cleanup_empty_directories'] = [
+        '#type' => 'submit',
+        '#value' => $this->t('Delete empty folders'),
+        '#submit' => ['::cleanupEmptyDirectories'],
+        '#limit_validation_errors' => [],
+        '#attributes' => ['class' => ['button']],
+      ];
+    }
+
     $form['status'] = [
       '#type' => 'checkbox',
       '#title' => $this->t('Depot active'),
@@ -677,6 +714,45 @@ class DepotForm extends FormBase {
     }
 
     $form_state->setRedirect('media_drop.depot_list');
+  }
+
+  /**
+   * Submit handler for the "Delete empty folders" maintenance action.
+   */
+  public function cleanupEmptyDirectories(array &$form, FormStateInterface $form_state) {
+    $depot_id = $form_state->getValue('depot_id');
+
+    $depot = $this->database->select('media_drop_depots', 'a')
+      ->fields('a')
+      ->condition('id', $depot_id)
+      ->execute()
+      ->fetchObject();
+
+    if (!$depot) {
+      $this->messenger()->addError($this->t('Depot not found.'));
+      $form_state->setRedirect('media_drop.depot_list');
+      return;
+    }
+
+    $result = $this->cleanupService->cleanupDepot($depot);
+
+    if ($result['directories'] > 0 || $result['terms'] > 0) {
+      $this->messenger()->addStatus($this->t('Removed @directories empty folder(s) and @terms empty directory item(s).', [
+        '@directories' => $result['directories'],
+        '@terms' => $result['terms'],
+      ]));
+    }
+    else {
+      $this->messenger()->addStatus($this->t('No empty folder was found.'));
+    }
+
+    if ($result['files_remaining'] > 0) {
+      $this->messenger()->addWarning($this->t('@count file(s) remain in this depot. Folders containing files were kept.', [
+        '@count' => $result['files_remaining'],
+      ]));
+    }
+
+    $form_state->setRedirect('media_drop.depot_edit', ['depot_id' => $depot_id]);
   }
 
   /**

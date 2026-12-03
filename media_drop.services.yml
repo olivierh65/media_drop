@@ -8,4 +8,13 @@ services:
       - '@entity_type.manager'
       - '@plugin.manager.mail'
       - '@language_manager'
+  media_drop.depot_cleanup:
+    class: Drupal\media_drop\Service\DepotCleanupService
+    arguments:
+      - '@entity_type.manager'
+      - '@media_album_av_common.directory_service'
+      - '@database'
+      - '@file.usage'
+      - '@file_system'
+      - '@logger.factory'
 

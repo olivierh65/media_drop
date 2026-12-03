@@ -38,6 +38,14 @@ media_drop.depot_edit:
   requirements:
     _permission: 'administer media drop'
 
+media_drop.depot_cleanup:
+  path: '/admin/config/media/media-drop/depots/{depot_id}/cleanup'
+  defaults:
+    _form: '\Drupal\media_drop\Form\DepotCleanupForm'
+    _title: 'Cleanup a depot'
+  requirements:
+    _permission: 'administer media drop'
+
 media_drop.depot_delete:
   path: '/admin/config/media/media-drop/depots/{depot_id}/delete'
   defaults:

@@ -98,6 +98,10 @@ class DepotController extends ControllerBase {
                 'title' => $this->t('Edit'),
                 'url' => Url::fromRoute('media_drop.depot_edit', ['depot_id' => $depot->id]),
               ],
+              'cleanup' => [
+                'title' => $this->t('Cleanup'),
+                'url' => Url::fromRoute('media_drop.depot_cleanup', ['depot_id' => $depot->id]),
+              ],
               'delete' => [
                 'title' => $this->t('Delete'),
                 'url' => Url::fromRoute('media_drop.depot_delete', ['depot_id' => $depot->id]),

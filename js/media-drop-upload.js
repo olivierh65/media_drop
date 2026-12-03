@@ -147,6 +147,8 @@
             }
           }
 
+          const preserveHierarchy = self.shouldPreserveHierarchy($container);
+
           $.ajax({
             url: config.check_duplicate_url,
             type: "POST",
@@ -156,6 +158,10 @@
               file_size: file.size,
               user_name: userName,
               subfolder: folder,
+              preserve_hierarchy: preserveHierarchy ? 1 : 0,
+              relative_path: preserveHierarchy
+                ? self.getRelativePath(file)
+                : "",
             },
             headers: {
               "X-Requested-With": "XMLHttpRequest",
@@ -215,8 +221,15 @@
             return false;
           }
 
+          const preserveHierarchy = self.shouldPreserveHierarchy($container);
+          const relativePath = preserveHierarchy
+            ? self.getRelativePath(file)
+            : "";
+
           formData.append("user_name", userName);
           formData.append("subfolder", folder);
+          formData.append("preserve_hierarchy", preserveHierarchy ? "1" : "0");
+          formData.append("relative_path", relativePath);
 
           console.log("✅ FormData prepared, starting upload...");
 
@@ -231,6 +244,7 @@
           uploadFileData[file.name].file = file;
           uploadFileData[file.name].userName = userName;
           uploadFileData[file.name].subfolder = folder;
+          uploadFileData[file.name].relativePath = relativePath;
           uploadFileData[file.name].dropzone = this;
           // Keep originalName and mimeType if already stored from addedfile
           if (!uploadFileData[file.name].originalName) {
@@ -385,6 +399,9 @@
       // Store dropzone reference for easy access
       $container.data("dropzone", dropzone);
 
+      // Recursive folder drag & drop.
+      this.initFolderDrop($container, dropzone);
+
       console.log("✅ Dropzone initialized successfully");
       console.log("📁 Dropzone config:", {
         url: dropzone.options.url,
@@ -403,16 +420,30 @@
 
         // ✅ IMPORTANT: Store original file metadata immediately when added
         // This protects against Dropzone chunking corruption where filename
-        // becomes "blob" and MIME type becomes "application/octet-stream"
+        // becomes "blob" and MIME type becomes "application/octet-stream".
+        // File properties are also kept so identical filenames coming from
+        // different folders stay fully independent.
+        if (!file._mediaDropOriginalName) {
+          file._mediaDropOriginalName = file.name;
+        }
+        if (!file._mediaDropMimeType) {
+          file._mediaDropMimeType = file.type;
+        }
+        if (!file._mediaDropRelativePath) {
+          file._mediaDropRelativePath = file.webkitRelativePath || "";
+        }
+
         if (!uploadFileData[file.name]) {
           uploadFileData[file.name] = {
             file: file,
             originalName: file.name,
             mimeType: file.type,
+            relativePath: self.getRelativePath(file),
           };
           console.log("💾 Stored original metadata:", {
             name: file.name,
             type: file.type,
+            relativePath: uploadFileData[file.name].relativePath,
           });
         }
 
@@ -436,6 +467,167 @@
       dropzone.on("sending", function (file, xhr, formData) {
         console.log("🚀 Actually sending file:", file.name);
       });
+    },
+
+    /**
+     * Returns the relative folder path of a file, if any.
+     */
+    getRelativePath: function (file) {
+      let path =
+        file._mediaDropRelativePath ||
+        file.webkitRelativePath ||
+        (uploadFileData[file.name] && uploadFileData[file.name].relativePath) ||
+        "";
+
+      return String(path).replace(/\\/g, "/").replace(/^\/+/, "");
+    },
+
+    /**
+     * Returns whether the folder hierarchy must be preserved.
+     */
+    shouldPreserveHierarchy: function ($container) {
+      return $("#preserve-hierarchy", $container).is(":checked");
+    },
+
+    /**
+     * Allow dropping folders onto the Dropzone area.
+     *
+     * Plain file drops are left untouched so the existing behaviour is kept.
+     */
+    initFolderDrop: function ($container, dropzone) {
+      const self = this;
+      const element = dropzone.element;
+
+      if (!element) {
+        return;
+      }
+
+      element.addEventListener(
+        "drop",
+        function (event) {
+          const dataTransfer = event.dataTransfer;
+          if (
+            !dataTransfer ||
+            !dataTransfer.items ||
+            !dataTransfer.items.length
+          ) {
+            return;
+          }
+
+          const entries = [];
+          for (let i = 0; i < dataTransfer.items.length; i++) {
+            const item = dataTransfer.items[i];
+            if (item.kind !== "file") {
+              return;
+            }
+            const entry = item.webkitGetAsEntry
+              ? item.webkitGetAsEntry()
+              : null;
+            if (!entry) {
+              return;
+            }
+            entries.push(entry);
+          }
+
+          // If no directory is present, let Dropzone handle the drop.
+          if (
+            !entries.some(function (entry) {
+              return entry.isDirectory;
+            })
+          ) {
+            return;
+          }
+
+          // A folder is being dropped: stop Dropzone's default handler and
+          // add the files ourselves so their relative paths are available.
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          $(element).removeClass("dz-drag-hover");
+
+          self.collectFolderEntries(entries).then(function (files) {
+            files.forEach(function (file) {
+              dropzone.addFile(file);
+            });
+
+            if (typeof Drupal.announce === "function") {
+              Drupal.announce(
+                Drupal.t("@count file(s) added from the folder.", {
+                  "@count": files.length,
+                })
+              );
+            }
+          });
+        },
+        true
+      );
+    },
+
+    /**
+     * Recursively collects files from dropped directory entries.
+     */
+    collectFolderEntries: function (entries) {
+      const files = [];
+
+      const readAllEntries = function (reader) {
+        return new Promise(function (resolve) {
+          const all = [];
+          const readNext = function () {
+            reader.readEntries(
+              function (batch) {
+                if (!batch.length) {
+                  resolve(all);
+                  return;
+                }
+                all.push.apply(all, batch);
+                readNext();
+              },
+              function () {
+                resolve(all);
+              }
+            );
+          };
+          readNext();
+        });
+      };
+
+      const traverse = function (entry, path) {
+        if (entry.isFile) {
+          return new Promise(function (resolve) {
+            entry.file(
+              function (file) {
+                file._mediaDropRelativePath = path + file.name;
+                files.push(file);
+                resolve();
+              },
+              function () {
+                resolve();
+              }
+            );
+          });
+        }
+
+        if (entry.isDirectory) {
+          return readAllEntries(entry.createReader()).then(function (children) {
+            return children.reduce(function (promise, child) {
+              return promise.then(function () {
+                return traverse(child, path + entry.name + "/");
+              });
+            }, Promise.resolve());
+          });
+        }
+
+        return Promise.resolve();
+      };
+
+      return entries
+        .reduce(function (promise, entry) {
+          return promise.then(function () {
+            return traverse(entry, "");
+          });
+        }, Promise.resolve())
+        .then(function () {
+          return files;
+        });
     },
 
     /**
@@ -594,6 +786,15 @@
           console.log("✅ Metadata restored - name:", file.name, "type:", file.type);
           break;
         }
+      }
+
+      // Fallback for files whose uploadFileData entry was overwritten by
+      // another file with the same name (common with recursive folders).
+      if (file._mediaDropOriginalName) {
+        file.name = file._mediaDropOriginalName;
+      }
+      if (file._mediaDropMimeType) {
+        file.type = file._mediaDropMimeType;
       }
 
       // Reset file upload state
