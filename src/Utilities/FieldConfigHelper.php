@@ -314,12 +314,13 @@ class FieldConfigHelper {
    *   TRUE if the field references media.
    */
   public function isMediaReferenceField($field_config) {
-    if ($field_config->getType() !== 'entity_reference') {
+    $field_type = $field_config->getType();
+    if (($field_type !== 'entity_reference' && $field_type !== 'media_album_media_reference') ||
+        ($field_config->get('settings')['target_type'] ?? NULL) !== 'media') {
       return FALSE;
     }
 
-    $settings = $field_config->get('settings');
-    return ($settings['target_type'] ?? NULL) === 'media';
+    return TRUE;
   }
 
   /**
