@@ -2,6 +2,7 @@
 
 namespace Drupal\media_drop\Controller;
 
+use Drupal\Component\Utility\Html;
 use Drupal\Core\Controller\ControllerBase;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
@@ -156,7 +157,7 @@ class DepotController extends ControllerBase {
     if (!empty($depot->default_media_type)) {
       $media_type = $this->entityTypeManager->getStorage('media_type')->load($depot->default_media_type);
       if ($media_type) {
-        $types[] = '<strong>' . $this->t('Images') . ':</strong> ' . $media_type->label();
+        $types[] = '<strong>' . $this->t('Images') . ':</strong> ' . Html::escape($media_type->label());
       }
     }
     else {
@@ -164,9 +165,9 @@ class DepotController extends ControllerBase {
     }
 
     if (!empty($depot->video_media_type)) {
-      $media__type = $this->entityTypeManager->getStorage('media_type')->load($depot->video_media_type);
-      if ($media_type) {
-        $types[] = '<strong>' . $this->t('Videos') . ':</strong> ' . $media_type->label();
+      $video_media_type = $this->entityTypeManager->getStorage('media_type')->load($depot->video_media_type);
+      if ($video_media_type) {
+        $types[] = '<strong>' . $this->t('Videos') . ':</strong> ' . Html::escape($video_media_type->label());
       }
     }
     else {
@@ -177,7 +178,7 @@ class DepotController extends ControllerBase {
     if (!empty($depot->media_directory) && \Drupal::moduleHandler()->moduleExists('media_directories')) {
       $term = $this->entityTypeManager->getStorage('taxonomy_term')->load($depot->media_directory);
       if ($term) {
-        $types[] = '<strong>' . $this->t('Directory') . ':</strong> ' . $term->getName();
+        $types[] = '<strong>' . $this->t('Directory') . ':</strong> ' . Html::escape($term->getName());
       }
     }
 
@@ -196,9 +197,11 @@ class DepotController extends ControllerBase {
   public function checkFileFieldPathsAjax(Request $request) {
     $response = new AjaxResponse();
     $media_type_id = $request->request->get('media_type_id');
-    $field_type = $request->request->get('field_type');
+    $field_type = (string) $request->request->get('field_type', '');
 
-    if (!$media_type_id || !$field_type) {
+    // $field_type is reflected into HTML attributes/selectors below: restrict
+    // it to a safe token so arbitrary request data cannot inject markup.
+    if (!$media_type_id || !preg_match('/^[a-z0-9_]+$/', $field_type)) {
       return $response;
     }
 
