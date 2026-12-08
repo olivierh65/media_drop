@@ -584,7 +584,7 @@ class UploadController extends ControllerBase {
         $file_name['tmpPath'],
         $file_name['originalName'],
         $file_name['mimeType'] ?? NULL,
-        $file_name['errorCode'] ?? NULL === NULL ? NULL : 0,
+        ($file_name['errorCode'] ?? NULL) === NULL ? NULL : 0,
         TRUE
       );
       try {
@@ -801,7 +801,10 @@ class UploadController extends ControllerBase {
     $file = $request->files->get('file');
     $chunkIndex = $request->request->get('dzchunkindex');
     $totalChunks = $request->request->get('dztotalchunkcount');
-    $fileUuid = $request->request->get('dzuuid');
+    $fileUuid = preg_replace('/[^a-zA-Z0-9-]/', '', (string) $request->request->get('dzuuid'));
+    if ($fileUuid === NULL || $fileUuid === '' || $fileUuid === '.') {
+      $fileUuid = uniqid('chunk');
+    }
     $originalName = $request->request->get('dzuploadname', $file->getClientOriginalName());
 
     $tempDir = sys_get_temp_dir() . '/upload_chunks';
@@ -1601,6 +1604,10 @@ class UploadController extends ControllerBase {
    *
    */
   protected function checkDuplicateFile($destination_uri, $file_size) {
+    // Prevent path traversal via destination_uri.
+    if (strpos($destination_uri, '..') !== FALSE) {
+      return ['exists' => FALSE];
+    }
     // Check if file exists at destination.
     if (file_exists($destination_uri)) {
       $existing_size = filesize($destination_uri);

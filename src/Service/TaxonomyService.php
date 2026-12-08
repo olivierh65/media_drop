@@ -281,7 +281,7 @@ class TaxonomyService {
       }
 
       // Return TRUE even if no files were moved (not an error).
-      return $moved_any ? TRUE : TRUE;
+      return TRUE;
     }
     catch (\Exception $e) {
       $this->logger->error('Error moving media files: @message', [
