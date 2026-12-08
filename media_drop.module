@@ -125,16 +125,6 @@ function media_drop_views_data() {
 }
 
 /**
- * Implements hook_preprocess_views_view().
- */
-function __media_drop_preprocess_views_view(&$variables) {
-  if ($variables['view']->id() === 'media_drop_manage') {
-    $variables['#attached']['library'][] = 'media_drop/media-drop';
-    // $variables['#attached']['library'][] = 'media_drop/media-info';
-  }
-}
-
-/**
  * Implements hook_form_alter().
  */
 function media_drop_form_alter(&$form, \Drupal\Core\Form\FormStateInterface $form_state, $form_id) {
