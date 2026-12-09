@@ -22,6 +22,7 @@ use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\media_album_av_common\Service\AlbumMediaManager;
 use Drupal\media_album_av_common\Service\AlbumStorageResolver;
 use Drupal\media_album_av_common\Service\DirectoryService;
+use Drupal\media_album_s3\Service\RemoteFileStatusService;
 use Drupal\media_drop\Service\NotificationService;
 use Psr\Log\LoggerInterface;
 use Drupal\Core\Messenger\MessengerInterface;
@@ -145,6 +146,15 @@ class UploadController extends ControllerBase {
   protected $albumMediaManager;
 
   /**
+   * The authoritative remote file status service.
+   *
+   * Optional: NULL when the media_album_s3 module is not enabled.
+   *
+   * @var \Drupal\media_album_s3\Service\RemoteFileStatusService|null
+   */
+  protected $remoteFileStatus;
+
+  /**
    * Constructs a new UploadController.
    */
   public function __construct(
@@ -164,6 +174,7 @@ class UploadController extends ControllerBase {
     MessengerInterface $messenger,
     AlbumStorageResolver $album_storage_resolver,
     AlbumMediaManager $album_media_manager,
+    ?RemoteFileStatusService $remote_file_status = NULL,
   ) {
     $this->database = $database;
     $this->entityTypeManager = $entity_type_manager;
@@ -181,6 +192,7 @@ class UploadController extends ControllerBase {
     $this->messenger = $messenger;
     $this->albumStorageResolver = $album_storage_resolver;
     $this->albumMediaManager = $album_media_manager;
+    $this->remoteFileStatus = $remote_file_status;
   }
 
   /**
@@ -204,6 +216,7 @@ class UploadController extends ControllerBase {
       $container->get('messenger'),
       $container->get('media_album_av_common.album_storage_resolver'),
       $container->get('media_album_av_common.album_media_manager'),
+      $container->has('media_album_s3.remote_file_status') ? $container->get('media_album_s3.remote_file_status') : NULL,
     );
   }
 
@@ -1402,7 +1415,16 @@ class UploadController extends ControllerBase {
         // Check if the file still exists - regardless of $depot_dir.
         // Always check the actual file URI location, not just the depot directory.
         // This prevents deletion of media that have been added to albums with different paths.
+        //
+        // file_exists() cannot be trusted for S3-backed schemes (albumav://):
+        // the s3fs wrapper answers from its metadata cache, which is never
+        // refreshed for objects uploaded directly to the bucket, so valid
+        // media would be deleted here on a false negative. Use the
+        // authoritative status service when available, and treat an
+        // *unknown* status (S3 unreachable) as "keep the media": only ever
+        // delete when the file is known to be absent.
         $file_exists = FALSE;
+        $status_unknown = FALSE;
         $file_uri = '';
         $field_values = $media->get($source_field)->getValue();
 
@@ -1410,16 +1432,29 @@ class UploadController extends ControllerBase {
           $file_entity = $media->get($source_field)->entity;
           if ($file_entity) {
             $file_uri = $file_entity->getFileUri();
-            // file_exists() works with stream wrappers; realpath() returns
-            // FALSE for albumav:// and would make us delete valid media.
-            if (file_exists($file_uri)) {
+            if ($this->remoteFileStatus !== NULL && $file_uri !== '') {
+              $status = $this->remoteFileStatus->getStatus($file_uri);
+              if ($status['known']) {
+                $file_exists = $status['exists'] === TRUE;
+              }
+              else {
+                $status_unknown = TRUE;
+                $this->logger->warning('Could not determine remote status of @uri for upload ID: @id; keeping media @mid', [
+                  '@uri' => $file_uri,
+                  '@id' => $upload->id,
+                  '@mid' => $upload->media_id,
+                ]);
+              }
+            }
+            elseif ($file_uri !== '' && file_exists($file_uri)) {
               $file_exists = TRUE;
             }
           }
         }
 
-        // If file doesn't exist, delete the media and tracking record.
-        if (!$file_exists) {
+        // If file doesn't exist (authoritatively), delete the media and
+        // tracking record. An unknown status never deletes anything.
+        if (!$file_exists && !$status_unknown) {
           $this->logger->info('Deleting media with missing file for upload ID: ' . $upload->id .
            ' bundle: ' . $media->bundle() . ' name: ' . $media->label() . ' uri: ' . $file_uri);
           $media->delete();
@@ -1660,7 +1695,20 @@ class UploadController extends ControllerBase {
       // Remote schemes (e.g. S3) have no local realpath; the basename()
       // sanitization above already restricts the lookup to a plain
       // file name inside the destination directory.
-      $existing_size = file_exists($candidate_uri) ? filesize($candidate_uri) : FALSE;
+      // file_exists() answers from the s3fs metadata cache for remote
+      // schemes and misses objects uploaded directly to the bucket, so
+      // prefer the authoritative listing-based status when available.
+      // An unknown status is treated as "not a duplicate": the upload
+      // proceeds and the usual destination naming avoids collisions.
+      if ($this->remoteFileStatus !== NULL) {
+        $status = $this->remoteFileStatus->getStatus($candidate_uri);
+        $existing_size = ($status['known'] && $status['exists'] === TRUE && !$status['is_directory'])
+          ? $status['size']
+          : FALSE;
+      }
+      else {
+        $existing_size = file_exists($candidate_uri) ? filesize($candidate_uri) : FALSE;
+      }
     }
 
     // Check if file exists at destination.
