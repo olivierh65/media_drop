@@ -604,7 +604,20 @@ class UploadController extends ControllerBase {
         }
 
         // Get file information BEFORE manipulation.
-        $filename = $file->getClientOriginalName();
+        // Strip any directory component from the client-supplied name so
+        // it can never traverse outside the destination directory when
+        // used to build $destination_uri (writeData() sink below). This
+        // covers both the single-upload client name and the chunked
+        // 'dzuploadname' request parameter, which both flow through here.
+        $filename = basename(str_replace('\\', '/', (string) $file->getClientOriginalName()));
+        if ($filename === '' || $filename === '.' || $filename === '..') {
+          $results[] = [
+            'success' => FALSE,
+            'filename' => $filename,
+            'error' => $this->t('Invalid file name.'),
+          ];
+          continue;
+        }
         $destination_uri = $destination . '/' . $filename;
 
         // Check if file already exists with same size (duplicate check).
@@ -1267,7 +1280,7 @@ class UploadController extends ControllerBase {
       return new JsonResponse(['error' => $this->t('Depot not found.')], 404);
     }
 
-    $filename = $request->request->get('filename');
+    $filename = basename(str_replace('\\', '/', (string) $request->request->get('filename')));
     $file_size = $request->request->get('file_size');
     $user_name = $request->request->get('user_name');
     $subfolder = $request->request->get('subfolder', '');
@@ -1531,6 +1544,11 @@ class UploadController extends ControllerBase {
     if ($depot_path !== '') {
       $parts[] = $depot_path;
     }
+    // A sanitized user name can still be '.' or '..' (dots are allowed by
+    // the sanitizer); never let it become a traversal segment.
+    if ($safe_user_name === '.' || $safe_user_name === '..') {
+      $safe_user_name = '_';
+    }
     $parts[] = $safe_user_name;
     foreach ($this->normalizePathSegments($safe_subfolder) as $segment) {
       $parts[] = $segment;
@@ -1592,6 +1610,11 @@ class UploadController extends ControllerBase {
     if ($base_path !== '') {
       $parts[] = $base_path;
     }
+    // A sanitized user name can still be '.' or '..' (dots are allowed by
+    // the sanitizer); never let it become a traversal segment.
+    if ($safe_user_name === '.' || $safe_user_name === '..') {
+      $safe_user_name = '_';
+    }
     $parts[] = $safe_user_name;
     foreach ($this->normalizePathSegments($safe_subfolder) as $segment) {
       $parts[] = $segment;
@@ -1604,21 +1627,50 @@ class UploadController extends ControllerBase {
    *
    */
   protected function checkDuplicateFile($destination_uri, $file_size) {
-    // Prevent path traversal via destination_uri.
-    if (strpos($destination_uri, '..') !== FALSE) {
+    // Prevent path traversal via destination_uri: only a plain file name
+    // directly inside the destination directory is considered. The
+    // basename() call strips any directory component ('../', absolute
+    // paths, Windows separators), any '..' segment is rejected outright
+    // (the server-built destination prefix never contains one), and for
+    // local stream schemes the resolved path is additionally required to
+    // stay inside the destination directory (blocks symlink escapes).
+    $destination_uri = str_replace('\\', '/', (string) $destination_uri);
+    if (in_array('..', explode('/', $destination_uri), TRUE)) {
       return ['exists' => FALSE];
     }
-    // Check if file exists at destination.
-    if (file_exists($destination_uri)) {
-      $existing_size = filesize($destination_uri);
-      // Consider it a duplicate if sizes match (same content is likely).
-      if ($existing_size === $file_size) {
-        return [
-          'exists' => TRUE,
-          'path' => $destination_uri,
-          'size' => $existing_size,
-        ];
+    $file_name = basename($destination_uri);
+    if ($file_name === '' || $file_name === '.' || $file_name === '..') {
+      return ['exists' => FALSE];
+    }
+    $candidate_uri = dirname($destination_uri) . '/' . $file_name;
+
+    $scheme = \Drupal\Core\StreamWrapper\StreamWrapperManager::getScheme($candidate_uri);
+    if (in_array($scheme, [NULL, 'public', 'private', 'temporary'], TRUE)) {
+      $directory_path = $this->fileSystem->realpath(dirname($destination_uri));
+      $candidate_path = $this->fileSystem->realpath($candidate_uri);
+      if ($directory_path === FALSE || $candidate_path === FALSE) {
+        return ['exists' => FALSE];
       }
+      if (!str_starts_with($candidate_path, rtrim($directory_path, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)) {
+        return ['exists' => FALSE];
+      }
+      $existing_size = is_file($candidate_path) ? filesize($candidate_path) : FALSE;
+    }
+    else {
+      // Remote schemes (e.g. S3) have no local realpath; the basename()
+      // sanitization above already restricts the lookup to a plain
+      // file name inside the destination directory.
+      $existing_size = file_exists($candidate_uri) ? filesize($candidate_uri) : FALSE;
+    }
+
+    // Check if file exists at destination.
+    // Consider it a duplicate if sizes match (same content is likely).
+    if ($existing_size !== FALSE && $existing_size === (int) $file_size) {
+      return [
+        'exists' => TRUE,
+        'path' => $candidate_uri,
+        'size' => $existing_size,
+      ];
     }
     return ['exists' => FALSE];
   }
