@@ -131,6 +131,13 @@ class AdminSettingsForm extends ConfigFormBase {
       '#description' => $this->t('Display image thumbnails in the upload interface.'),
     ];
 
+    $form['upload_tab']['enable_phash_on_deposit'] = [
+      '#type' => 'checkbox',
+      '#title' => $this->t('Compute perceptual hash on deposit'),
+      '#default_value' => $config->get('enable_phash_on_deposit') ?? TRUE,
+      '#description' => $this->t('When enabled, deposited image medias get their perceptual fingerprint (phash) computed — synchronously when the medium derivative is already local, otherwise queued for background computation — so near-duplicates are detectable in the media manager. Requires the media_album_av_phash module; no effect when it is not enabled.'),
+    ];
+
     // Directories tab.
     $form['directories_tab'] = [
       '#type' => 'details',
@@ -206,6 +213,7 @@ class AdminSettingsForm extends ConfigFormBase {
       ->set('max_filesize', $form_state->getValue('max_filesize'))
       ->set('allowed_extensions', $form_state->getValue('allowed_extensions'))
       ->set('enable_image_preview', $form_state->getValue('enable_image_preview'))
+      ->set('enable_phash_on_deposit', (bool) $form_state->getValue('enable_phash_on_deposit'))
       ->set('require_user_name', $form_state->getValue('require_user_name'))
       ->set('token_lifetime', $form_state->getValue('token_lifetime'))
       ->set('media_directory_vocabulary', $form_state->getValue('media_directory_vocabulary'))
