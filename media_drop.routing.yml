@@ -178,3 +178,14 @@ draggable_flexgrid.save_order:
   methods: [POST]
   options:
     no_cache: TRUE
+
+media_drop.ajax_upload_progress:
+  path: '/media-drop/{depot_token}/upload-progress/{token}'
+  defaults:
+    _controller: '\Drupal\media_drop\Controller\UploadController::uploadProgress'
+  requirements:
+    _custom_access: '\Drupal\media_drop\Controller\UploadController::checkUploadAccess'
+    token: '[A-Za-z0-9_-]+'
+  options:
+    no_cache: TRUE
+  methods: [GET]

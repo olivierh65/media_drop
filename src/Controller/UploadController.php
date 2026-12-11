@@ -7,7 +7,6 @@ use Drupal\Core\Controller\ControllerBase;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\File\FileSystemInterface;
-use Drupal\Core\File\FileExists;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Url;
 use Drupal\file\FileRepositoryInterface;
@@ -21,6 +20,8 @@ use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\media_album_av_common\Service\AlbumMediaManager;
 use Drupal\media_album_av_common\Service\AlbumStorageResolver;
+use Drupal\media_album_av_common\Service\MediaUploadService;
+use Drupal\media_album_av_common\Service\UploadProgressService;
 use Drupal\media_album_av_common\Service\DirectoryService;
 use Drupal\media_album_s3\Service\RemoteFileStatusService;
 use Drupal\media_drop\Service\NotificationService;
@@ -155,6 +156,20 @@ class UploadController extends ControllerBase {
   protected $remoteFileStatus;
 
   /**
+   * Shared upload transport service (media_album_av_common).
+   *
+   * @var \Drupal\media_album_av_common\Service\MediaUploadService
+   */
+  protected $mediaUploadService;
+
+  /**
+   * Shared upload progress service (media_album_av_common).
+   *
+   * @var \Drupal\media_album_av_common\Service\UploadProgressService
+   */
+  protected $uploadProgressService;
+
+  /**
    * Constructs a new UploadController.
    */
   public function __construct(
@@ -174,6 +189,8 @@ class UploadController extends ControllerBase {
     MessengerInterface $messenger,
     AlbumStorageResolver $album_storage_resolver,
     AlbumMediaManager $album_media_manager,
+    MediaUploadService $media_upload_service,
+    UploadProgressService $upload_progress_service,
     ?RemoteFileStatusService $remote_file_status = NULL,
   ) {
     $this->database = $database;
@@ -192,6 +209,8 @@ class UploadController extends ControllerBase {
     $this->messenger = $messenger;
     $this->albumStorageResolver = $album_storage_resolver;
     $this->albumMediaManager = $album_media_manager;
+    $this->mediaUploadService = $media_upload_service;
+    $this->uploadProgressService = $upload_progress_service;
     $this->remoteFileStatus = $remote_file_status;
   }
 
@@ -216,6 +235,8 @@ class UploadController extends ControllerBase {
       $container->get('messenger'),
       $container->get('media_album_av_common.album_storage_resolver'),
       $container->get('media_album_av_common.album_media_manager'),
+      $container->get('media_album_av_common.media_upload'),
+      $container->get('media_album_av_common.upload_progress'),
       $container->has('media_album_s3.remote_file_status') ? $container->get('media_album_s3.remote_file_status') : NULL,
     );
   }
@@ -414,6 +435,19 @@ class UploadController extends ControllerBase {
         '#description_display' => 'after',
       ];
 
+      // Optional perceptual fingerprint, computed from the local temp file.
+      if ($this->moduleHandler->moduleExists('media_album_av_phash')) {
+        $build['dropzone']['compute_phash'] = [
+          '#type' => 'checkbox',
+          '#title' => $this->t('Compute perceptual hash (pHash) on upload'),
+          '#name' => 'compute_phash',
+          '#default_value' => FALSE,
+          '#attributes' => ['id' => 'compute-phash'],
+          '#description' => $this->t('For images: calculate the perceptual fingerprint now, while the uploaded file is still local, and store it on the media (similar-image detection in the light table).'),
+          '#description_display' => 'after',
+        ];
+      }
+
       $build['dropzone']['form'] = [
         '#type' => 'html_tag',
         '#tag' => 'form',
@@ -492,6 +526,7 @@ class UploadController extends ControllerBase {
       'accepted_files' => $accepted_files,
       'upload_url' => Url::fromRoute('media_drop.ajax_upload', ['depot_token' => $depot_token], $album_query)->toString(),
       'check_duplicate_url' => Url::fromRoute('media_drop.ajax_check_duplicate', ['depot_token' => $depot_token], $album_query)->toString(),
+      'upload_progress_url' => Url::fromRoute('media_drop.ajax_upload_progress', ['depot_token' => $depot_token, 'token' => '__TOKEN__'])->toString(),
       'create_folder_url' => Url::fromRoute('media_drop.ajax_create_folder', ['depot_token' => $depot_token])->toString(),
       'list_folders_url' => Url::fromRoute('media_drop.ajax_list_folders', ['depot_token' => $depot_token])->toString(),
       'list_media_url' => Url::fromRoute('media_drop.ajax_list_media', ['depot_token' => $depot_token])->toString(),
@@ -529,6 +564,7 @@ class UploadController extends ControllerBase {
     }
 
     // $files = $request->files->get('file');
+    $this->progressPhase($request, 'receiving', (string) $this->t('Receiving…'));
     $files = [];
     $user_name = $request->request->get('user_name');
     $subfolder = $request->request->get('subfolder', '');
@@ -571,15 +607,9 @@ class UploadController extends ControllerBase {
       return new JsonResponse(['error' => $this->t('Cannot write to upload directory.')], 500);
     }
 
-    // Dispatcher vers chunk ou simple.
-    $isChunk = $request->request->get('dzchunkindex') !== NULL;
-
-    if ($isChunk) {
-      $files = $this->ajaxChunkUpload($request, $destination);
-    }
-    else {
-      $files = $this->ajaxSingleUpload($request, $destination);
-    }
+    // Collect the uploaded file (chunked or plain) via the shared
+    // media_album_av_common transport service.
+    $files = $this->mediaUploadService->collectUploadedFiles($request);
 
     $results = [];
     // Accumulate files for single notification email.
@@ -619,7 +649,7 @@ class UploadController extends ControllerBase {
         // Get file information BEFORE manipulation.
         // Strip any directory component from the client-supplied name so
         // it can never traverse outside the destination directory when
-        // used to build $destination_uri (writeData() sink below). This
+        // used to build $destination_uri (storeFileData() sink below). This
         // covers both the single-upload client name and the chunked
         // 'dzuploadname' request parameter, which both flow through here.
         $filename = basename(str_replace('\\', '/', (string) $file->getClientOriginalName()));
@@ -650,19 +680,9 @@ class UploadController extends ControllerBase {
           continue;
         }
 
-        // Guess MIME type based on file extension.
-        // Use multiple methods to maximize success chances.
-        $mime_type = $file->getClientMimeType();
-
-        // If client MIME type is unreliable, use the guesser.
-        if ($mime_type === 'application/octet-stream' || empty($mime_type)) {
-          $mime_type = $this->mimeTypeGuesser->guessMimeType($filename);
-        }
-
-        // If still no result, try with the temporary file.
-        if ($mime_type === 'application/octet-stream' || empty($mime_type)) {
-          $mime_type = $this->mimeTypeGuesser->guessMimeType($file->getRealPath());
-        }
+        // Guess MIME type (shared transport logic: client type, then
+        // extension, then sniffing the temporary file).
+        $mime_type = $this->mediaUploadService->guessMimeType($file->getClientMimeType(), $filename, $file->getRealPath());
 
         // Determine media type based on MIME type.
         $media_type = $this->getMediaTypeForMime($mime_type, $depot);
@@ -681,7 +701,7 @@ class UploadController extends ControllerBase {
         }
 
         // Copy uploaded file to final destination
-        // using writeData() which preserves the name and MIME type.
+        // via MediaUploadService/MediaSaver, which preserves the name and MIME type.
         $data = file_get_contents($file->getRealPath());
         if ($data === FALSE) {
           $this->logger->error('Failed to read uploaded file: @file', ['@file' => $filename]);
@@ -693,11 +713,8 @@ class UploadController extends ControllerBase {
           continue;
         }
 
-        $file_entity = $this->fileRepository->writeData(
-          $data,
-          $destination_uri,
-          FileExists::Replace,
-                );
+        $this->progressPhase($request, 'storing', (string) $this->t('Saving file…'));
+        $file_entity = $this->mediaUploadService->storeFileData($data, $destination_uri);
 
         if (!$file_entity) {
           $this->logger->error('Failed to save file to destination: @dest', ['@dest' => $destination_uri]);
@@ -739,6 +756,7 @@ class UploadController extends ControllerBase {
           $media_values['directory'] = ['target_id' => $directory_tid];
         }
 
+        $this->progressPhase($request, 'creating', (string) $this->t('Creating media…'));
         $media = Media::create($media_values);
 
         // Find the appropriate file field.
@@ -747,11 +765,22 @@ class UploadController extends ControllerBase {
           $media->set($field_name, $file_entity->id());
         }
 
+        // Optional perceptual fingerprint from the local temp file
+        // (shared code with the light-table album upload).
+        if (filter_var($request->request->get('compute_phash', '0'), FILTER_VALIDATE_BOOLEAN)) {
+          $this->progressPhase($request, 'hashing', (string) $this->t('Calculating hash…'));
+          $phash = $this->mediaUploadService->computePhashForLocalFile($file->getRealPath() ?: NULL, $media_type);
+          if ($phash !== NULL && $media->hasField('field_media_album_av_phash')) {
+            $media->set('field_media_album_av_phash', $phash);
+          }
+        }
+
         $media->save();
 
         // If an album context is present, attach the media to the album.
         if ($album_id !== NULL) {
           try {
+            $this->progressPhase($request, 'attaching', (string) $this->t('To album…'));
             $this->albumMediaManager->addMediaToAlbum($media->id(), $album_id);
           }
           catch (\Exception $e) {
@@ -762,6 +791,8 @@ class UploadController extends ControllerBase {
             ]);
           }
         }
+
+        $this->progressPhase($request, 'done', (string) ($album_id !== NULL ? $this->t('To album') : $this->t('Transferred')));
 
         // Record the upload in the tracking table.
         $session_id = $this->getSessionId();
@@ -818,68 +849,6 @@ class UploadController extends ControllerBase {
     } */
 
     return new JsonResponse(['results' => $results]);
-  }
-
-  /**
-   *
-   */
-  protected function ajaxChunkUpload(Request $request): array {
-    $file = $request->files->get('file');
-    $chunkIndex = $request->request->get('dzchunkindex');
-    $totalChunks = $request->request->get('dztotalchunkcount');
-    $fileUuid = preg_replace('/[^a-zA-Z0-9-]/', '', (string) $request->request->get('dzuuid'));
-    if ($fileUuid === NULL || $fileUuid === '' || $fileUuid === '.') {
-      $fileUuid = uniqid('chunk');
-    }
-    $originalName = $request->request->get('dzuploadname', $file->getClientOriginalName());
-
-    $tempDir = sys_get_temp_dir() . '/upload_chunks';
-    if (!file_exists($tempDir)) {
-      mkdir($tempDir, 0777, TRUE);
-    }
-    $tempFilePath = $tempDir . '/' . $fileUuid;
-
-    // Ajouter le chunk au fichier temporaire.
-    file_put_contents($tempFilePath, file_get_contents($file->getRealPath()), FILE_APPEND);
-
-    // Si dernier chunk, renvoyer le tableau.
-    if ($chunkIndex + 1 == $totalChunks) {
-      return [[
-        'tmpPath' => $tempFilePath,
-        'originalName' => $originalName,
-      // approximatif, peut être recalculé plus tard.
-        'mimeType' => $file->getClientMimeType(),
-      // Toujours 0 pour un chunk valide.
-        'errorCode' => $file->getError(),
-      ],
-      ];
-    }
-
-    // Pas encore de fichier complet.
-    return [];
-  }
-
-  /**
-   *
-   */
-  protected function ajaxSingleUpload(Request $request): array {
-    $files = $request->files->get('file');
-    if (!is_array($files)) {
-      $files = [$files];
-    }
-
-    $results = [];
-    foreach ($files as $file) {
-      $results[] = [
-        'tmpPath' => $file->getRealPath(),
-        'originalName' => $file->getClientOriginalName(),
-        'mimeType' => $file->getClientMimeType(),
-      // 0 si OK
-        'errorCode' => $file->getError(),
-      ];
-    }
-
-    return $results;
   }
 
   /**
@@ -1117,6 +1086,32 @@ class UploadController extends ControllerBase {
   }
 
   /**
+   * AJAX progress readout for one upload token (polled by the JS).
+   */
+  public function uploadProgress($depot_token, string $token) {
+    $depot = $this->loadDepotByToken($depot_token);
+    if (!$depot) {
+      return new JsonResponse(['error' => (string) $this->t('Depot not found.')], 404);
+    }
+    if (!$this->checkUploadAccess($depot_token, $this->currentUser())->isAllowed()) {
+      return new JsonResponse(['error' => (string) $this->t('Permission denied.')], 403);
+    }
+    $state = $this->uploadProgressService->getState($token);
+    return new JsonResponse([
+      'phase' => $state['phase'] ?? NULL,
+      'text' => $state['text'] ?? NULL,
+    ]);
+  }
+
+  /**
+   * Records the current server-side phase for this request's token.
+   */
+  protected function progressPhase(Request $request, string $phase, ?string $text = NULL): void {
+    $token = $request->request->get('upload_progress_token');
+    $this->uploadProgressService->setPhase(is_string($token) ? $token : NULL, $phase, $text);
+  }
+
+  /**
    * Access control for upload.
    */
   public function checkUploadAccess($depot_token, AccountInterface $account) {
@@ -1173,13 +1168,12 @@ class UploadController extends ControllerBase {
 
   /**
    * Get the source field name for a media type.
+   *
+   * Delegates to the shared media_album_av_common upload service
+   * (MediaSaver::resolveSourceField()).
    */
   protected function getMediaSourceField($media_type_id) {
-    $media_type = $this->entityTypeManager->getStorage('media_type')->load($media_type_id);
-    if ($media_type) {
-      return $media_type->getSource()->getConfiguration()['source_field'];
-    }
-    return NULL;
+    return $this->mediaUploadService->getMediaSourceField((string) $media_type_id);
   }
 
   /**
@@ -1495,25 +1489,13 @@ class UploadController extends ControllerBase {
    *   The sanitized folder segments, in order.
    */
   protected function getUploadFolderSegments($subfolder, string $relative_path = ''): array {
-    $segments = $this->normalizePathSegments($subfolder);
-
-    $relative_path = str_replace('\\', '/', $relative_path);
-    $relative_path = ltrim($relative_path, '/');
-    if ($relative_path !== '') {
-      $directory = dirname($relative_path);
-      if ($directory !== '.' && $directory !== '') {
-        $segments = array_merge($segments, $this->normalizePathSegments($directory));
-      }
-    }
-
-    return $segments;
+    return $this->mediaUploadService->getUploadFolderSegments($subfolder, $relative_path);
   }
 
   /**
    * Sanitizes a folder path into safe path segments.
    *
-   * Empty segments, "." and ".." are dropped to prevent path traversal. The
-   * depth is capped to avoid creating abusive directory trees.
+   * Delegates to MediaUploadService::normalizePathSegments().
    *
    * @param string|array|null $path
    *   A path string or an array of path segments.
@@ -1522,33 +1504,7 @@ class UploadController extends ControllerBase {
    *   The sanitized segments.
    */
   protected function normalizePathSegments($path): array {
-    if ($path === NULL || $path === '') {
-      return [];
-    }
-
-    $parts = is_array($path) ? $path : preg_split('#[\\\\/]+#', (string) $path);
-    $segments = [];
-
-    foreach ($parts as $part) {
-      $part = trim((string) $part);
-      if ($part === '' || $part === '.' || $part === '..') {
-        continue;
-      }
-
-      $safe = preg_replace('/[^a-z0-9_\-\.]/', '_', strtolower($part));
-      if ($safe === '' || $safe === '.' || $safe === '..') {
-        continue;
-      }
-
-      $segments[] = $safe;
-
-      // Protect against excessively deep folder structures.
-      if (count($segments) >= 32) {
-        break;
-      }
-    }
-
-    return $segments;
+    return $this->mediaUploadService->normalizePathSegments($path);
   }
 
   /**
@@ -1662,65 +1618,7 @@ class UploadController extends ControllerBase {
    *
    */
   protected function checkDuplicateFile($destination_uri, $file_size) {
-    // Prevent path traversal via destination_uri: only a plain file name
-    // directly inside the destination directory is considered. The
-    // basename() call strips any directory component ('../', absolute
-    // paths, Windows separators), any '..' segment is rejected outright
-    // (the server-built destination prefix never contains one), and for
-    // local stream schemes the resolved path is additionally required to
-    // stay inside the destination directory (blocks symlink escapes).
-    $destination_uri = str_replace('\\', '/', (string) $destination_uri);
-    if (in_array('..', explode('/', $destination_uri), TRUE)) {
-      return ['exists' => FALSE];
-    }
-    $file_name = basename($destination_uri);
-    if ($file_name === '' || $file_name === '.' || $file_name === '..') {
-      return ['exists' => FALSE];
-    }
-    $candidate_uri = dirname($destination_uri) . '/' . $file_name;
-
-    $scheme = \Drupal\Core\StreamWrapper\StreamWrapperManager::getScheme($candidate_uri);
-    if (in_array($scheme, [NULL, 'public', 'private', 'temporary'], TRUE)) {
-      $directory_path = $this->fileSystem->realpath(dirname($destination_uri));
-      $candidate_path = $this->fileSystem->realpath($candidate_uri);
-      if ($directory_path === FALSE || $candidate_path === FALSE) {
-        return ['exists' => FALSE];
-      }
-      if (!str_starts_with($candidate_path, rtrim($directory_path, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)) {
-        return ['exists' => FALSE];
-      }
-      $existing_size = is_file($candidate_path) ? filesize($candidate_path) : FALSE;
-    }
-    else {
-      // Remote schemes (e.g. S3) have no local realpath; the basename()
-      // sanitization above already restricts the lookup to a plain
-      // file name inside the destination directory.
-      // file_exists() answers from the s3fs metadata cache for remote
-      // schemes and misses objects uploaded directly to the bucket, so
-      // prefer the authoritative listing-based status when available.
-      // An unknown status is treated as "not a duplicate": the upload
-      // proceeds and the usual destination naming avoids collisions.
-      if ($this->remoteFileStatus !== NULL) {
-        $status = $this->remoteFileStatus->getStatus($candidate_uri);
-        $existing_size = ($status['known'] && $status['exists'] === TRUE && !$status['is_directory'])
-          ? $status['size']
-          : FALSE;
-      }
-      else {
-        $existing_size = file_exists($candidate_uri) ? filesize($candidate_uri) : FALSE;
-      }
-    }
-
-    // Check if file exists at destination.
-    // Consider it a duplicate if sizes match (same content is likely).
-    if ($existing_size !== FALSE && $existing_size === (int) $file_size) {
-      return [
-        'exists' => TRUE,
-        'path' => $candidate_uri,
-        'size' => $existing_size,
-      ];
-    }
-    return ['exists' => FALSE];
+    return $this->mediaUploadService->checkDuplicateFile((string) $destination_uri, (int) $file_size);
   }
 
 }
