@@ -1,10 +1,9 @@
+# BC alias: the canonical Dropzone CDN definition lives in
+# media_album_av_common/dropzone (shared with the light-table upload).
 dropzone:
   version: 5.9.3
-  css:
-    theme:
-      https://cdnjs.cloudflare.com/ajax/libs/dropzone/5.9.3/min/dropzone.min.css: { type: external, minified: true }
-  js:
-    https://cdnjs.cloudflare.com/ajax/libs/dropzone/5.9.3/min/dropzone.min.js: { type: external, minified: true }
+  dependencies:
+    - media_album_av_common/dropzone
 
 upload_interface:
   version: 1.x
@@ -20,6 +19,7 @@ upload_interface:
     - core/drupalSettings
     - core/drupal.announce
     - media_drop/dropzone
+    - media_album_av_common/media_upload_dropzone
 
 media-drop:
   version: 1.x
