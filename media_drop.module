@@ -16,6 +16,8 @@ use Drupal\Core\Form\FormStateInterface;
 use Drupal\views\ViewExecutable;
 use Drupal\views\Plugin\views\query\QueryPluginBase;
 use Drupal\taxonomy\Entity\Term;
+use Drupal\media\MediaInterface;
+use Drupal\media_album_av_common\Service\MediaProcessingService;
 
 
 /**
@@ -87,7 +89,23 @@ function media_drop_theme_suggestions_media_drop_draggable_flexgrid_with_groups_
 }
 
 /**
- * Implements hook_views_data().
+ * Implements hook_page_attachments().
+ *
+ * Attaches the deferred-processing CSS (permanent header + vignette
+ * framing) on every Manage screen: the view page display and the
+ * controller-based manage_init page. Attachments coming from the Views
+ * header area render array do not reliably bubble through this custom
+ * style stack, hence the explicit attachment here.
+ */
+function media_drop_page_attachments(array &$attachments) {
+  $route_name = \Drupal::routeMatch()->getRouteName();
+  if (in_array($route_name, ['view.media_drop_manage.page_1', 'media_drop.manage_media'], TRUE)) {
+    $attachments['#attached']['library'][] = 'media_drop/processing_status';
+  }
+}
+
+/**
+ * Implements hook_views_pre_render().
  */
 function media_drop_views_data() {
 
@@ -113,6 +131,14 @@ function media_drop_views_data() {
       'help'  => t('Filtre contextuel par répertoire. Format : TID ou TID:1 pour inclure les sous-répertoires.'),
     ],
   ];
+  $data['views']['media_drop_processing_status'] = [
+    'title' => t('Media Drop - Deferred processing status'),
+    'help' => t('Permanent header with deferred-processing counts and relaunch button for the Manage view.'),
+    'area' => [
+      'id' => 'media_drop_processing_status',
+    ],
+  ];
+
   $data['views']['include_children'] = [
     'title'  => t('Inclure les sous-répertoires'),
     'help'   => t('Inclure ou non les médias des sous-répertoires.'),
@@ -186,6 +212,110 @@ $tempstore = $tempstore_factory->get('media_drop');
 $tempstore->set('ordered_media_ids', $order);
 }
 
+
+/**
+ * Implements hook_entity_update().
+ *
+ * Mirrors the deferred-processing status of a media into its
+ * media_drop_uploads tracking row(s) and, when the last media of a
+ * deposit batch becomes ready, sends the single batch notification
+ * email. The background worker (media_album_av_common) owns the actual
+ * enrichment; this hook only observes the resulting status transitions
+ * of depot medias.
+ */
+function media_drop_entity_update(EntityInterface $entity): void {
+  if (!$entity instanceof MediaInterface) {
+    return;
+  }
+  if (!\Drupal::hasService('media_album_av_common.media_processing')) {
+    return;
+  }
+  $service = \Drupal::service('media_album_av_common.media_processing');
+  if ($service->findStatusFieldName($entity->bundle()) === NULL) {
+    return;
+  }
+  $database = \Drupal::database();
+  $rows = $database->select('media_drop_uploads', 'u')
+    ->fields('u', ['id', 'depot_id', 'user_name', 'batch_id', 'notified'])
+    ->condition('media_id', $entity->id())
+    ->execute()
+    ->fetchAll();
+  if (!$rows) {
+    return;
+  }
+  $status = $service->getStatus($entity);
+  $database->update('media_drop_uploads')
+    ->fields(['processing_status' => $status])
+    ->condition('media_id', $entity->id())
+    ->execute();
+
+  if ($status !== MediaProcessingService::STATUS_READY) {
+    return;
+  }
+  $batch_ids = [];
+  foreach ($rows as $row) {
+    if (empty($row->notified) && !empty($row->batch_id)) {
+      $batch_ids[$row->batch_id] = TRUE;
+    }
+  }
+  foreach (array_keys($batch_ids) as $batch_id) {
+    // Batch complete when no row is pending/processing/failed anymore.
+    $remaining = (int) $database->select('media_drop_uploads', 'u')
+      ->condition('batch_id', $batch_id)
+      ->condition('processing_status', [MediaProcessingService::STATUS_PENDING, MediaProcessingService::STATUS_PROCESSING, MediaProcessingService::STATUS_FAILED], 'IN')
+      ->countQuery()
+      ->execute()
+      ->fetchField();
+    if ($remaining > 0) {
+      continue;
+    }
+    $batch_rows = $database->select('media_drop_uploads', 'u')
+      ->fields('u')
+      ->condition('batch_id', $batch_id)
+      ->condition('processing_status', MediaProcessingService::STATUS_READY)
+      ->execute()
+      ->fetchAll();
+    // Mark first: a mailing failure must not resend on every later save.
+    $database->update('media_drop_uploads')
+      ->fields(['notified' => 1])
+      ->condition('batch_id', $batch_id)
+      ->execute();
+    if (!$batch_rows) {
+      continue;
+    }
+    $depot = $database->select('media_drop_depots', 'd')
+      ->fields('d')
+      ->condition('id', $batch_rows[0]->depot_id)
+      ->execute()
+      ->fetchObject();
+    if (!$depot) {
+      continue;
+    }
+    $uploaded_files = [];
+    foreach ($batch_rows as $row) {
+      $media = \Drupal\media\Entity\Media::load($row->media_id);
+      if ($media) {
+        $uploaded_files[] = [
+          'filename' => $media->label(),
+          'user_name' => $row->user_name,
+          'media' => $media,
+        ];
+      }
+    }
+    if ($uploaded_files) {
+      try {
+        \Drupal::service('media_drop.notification_service')
+          ->notifyUploadBatch($batch_rows[0]->user_name, $depot, $uploaded_files);
+      }
+      catch (\Throwable $e) {
+        \Drupal::logger('media_drop')->warning('Batch notification failed for batch @batch: @msg', [
+          '@batch' => $batch_id,
+          '@msg' => $e->getMessage(),
+        ]);
+      }
+    }
+  }
+}
 
 function media_drop_views_pre_render(\Drupal\views\ViewExecutable $view) {
   if ($view->id() !== 'media_drop_manage') {

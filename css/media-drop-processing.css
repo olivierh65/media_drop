@@ -1,0 +1,125 @@
+/**
+ * @file
+ * Deferred-processing status in the Manage view: permanent header and
+ * per-item framing of medias not yet enriched by the background worker.
+ */
+
+/* Permanent status header (Views area, top of the Manage view). */
+.media-drop-processing-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 1rem;
+  border: 1px solid #d4d4d8;
+  border-radius: 6px;
+  background: #f8f9fa;
+}
+
+.media-drop-processing-status p {
+  margin: 0;
+}
+
+.media-drop-processing-status form {
+  margin: 0;
+}
+
+/* Status pill rendered by MediaInfoField (badge in the info popup). */
+.media-processing-badge {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  margin-right: 0.5rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
+}
+
+.media-processing-badge--pending {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.media-processing-badge--processing {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.media-processing-badge--failed {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+/* Visible per-media relaunch chip under the thumbnail (Manage view). */
+.media-processing-relaunch {
+  display: block;
+  margin: 2px 0 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #1f3a5f;
+  color: #fff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.5;
+  text-align: center;
+  text-decoration: none;
+}
+
+.media-processing-relaunch:hover,
+.media-processing-relaunch:focus {
+  background: #2b4d7a;
+  color: #fff;
+}
+
+.media-processing-relaunch.is-running {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.media-processing-reencode {
+  background: #5b21b6;
+}
+
+.media-processing-reencode:hover,
+.media-processing-reencode:focus {
+  background: #6d28d9;
+}
+
+/*
+ * Framing of not-yet-processed vignettes. The light-table style plugin
+ * adds a media-processing--<status> class on the item when the media is
+ * not ready (pending/processing/failed). Dashed amber while waiting,
+ * dashed blue while processing, solid red on failure. The :has() rules
+ * are a safety net for items rendered without that class.
+ */
+.media-light-table-media-item.media-processing--pending,
+.media-light-table-media-item:has(.media-processing-badge--pending) {
+  outline: 3px dashed #d97706;
+  outline-offset: -3px;
+}
+
+.media-light-table-media-item.media-processing--processing,
+.media-light-table-media-item:has(.media-processing-badge--processing) {
+  outline: 3px dashed #2563eb;
+  outline-offset: -3px;
+}
+
+.media-light-table-media-item.media-processing--failed,
+.media-light-table-media-item:has(.media-processing-badge--failed) {
+  outline: 3px solid #dc2626;
+  outline-offset: -3px;
+}
+
+/* Chips under the thumbnail (light table) must stay inside the item frame.
+   The "Ré-encoder la vidéo" link is wider than its container when the video
+   image is large or the grid cell is narrow. Constrain them to fit content. */
+.draggable-flexgrid__item .media-processing-relaunch,
+.draggable-flexgrid__item .media-processing-reencode {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0 auto;
+  text-align: center;
+  white-space: nowrap;
+}

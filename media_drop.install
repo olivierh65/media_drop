@@ -185,6 +185,34 @@ function media_drop_schema() {
         'default' => 0,
         'description' => 'Upload timestamp',
       ],
+      'processing_status' => [
+        'type' => 'varchar',
+        'length' => 32,
+        'not null' => TRUE,
+        'default' => 'ready',
+        'description' => 'Mirror of the media processing-status field (pending|processing|ready|failed|cancelled).',
+      ],
+      'compute_phash' => [
+        'type' => 'int',
+        'size' => 'tiny',
+        'not null' => TRUE,
+        'default' => 0,
+        'description' => 'Whether a perceptual hash was requested at deposit time.',
+      ],
+      'batch_id' => [
+        'type' => 'varchar',
+        'length' => 64,
+        'not null' => TRUE,
+        'default' => '',
+        'description' => 'Deposit batch identifier, used to send one notification per batch.',
+      ],
+      'notified' => [
+        'type' => 'int',
+        'size' => 'tiny',
+        'not null' => TRUE,
+        'default' => 0,
+        'description' => 'Whether the batch notification email was sent.',
+      ],
     ],
     'primary key' => ['id'],
     'indexes' => [
@@ -192,6 +220,7 @@ function media_drop_schema() {
       'media_id' => ['media_id'],
       'uid' => ['uid'],
       'session_id' => ['session_id'],
+      'batch_id' => ['batch_id'],
     ],
   ];
 
@@ -229,4 +258,88 @@ function media_drop_install() {
   }
 
   \Drupal::messenger()->addStatus(t('Media Drop has been installed successfully. Configure it at Admin > Configuration > Media > Media Drop.'));
+}
+
+/**
+ * Adds deferred-processing tracking columns to media_drop_uploads.
+ *
+ * Existing rows are backfilled to "ready": they were fully processed
+ * synchronously by the historical upload path.
+ */
+function media_drop_update_10001(): string {
+  $connection = \Drupal::database();
+  $schema = $connection->schema();
+  $fields = [
+    'processing_status' => [
+      'type' => 'varchar',
+      'length' => 32,
+      'not null' => TRUE,
+      'default' => 'ready',
+      'description' => 'Mirror of the media processing-status field (pending|processing|ready|failed|cancelled).',
+    ],
+    'compute_phash' => [
+      'type' => 'int',
+      'size' => 'tiny',
+      'not null' => TRUE,
+      'default' => 0,
+      'description' => 'Whether a perceptual hash was requested at deposit time.',
+    ],
+    'batch_id' => [
+      'type' => 'varchar',
+      'length' => 64,
+      'not null' => TRUE,
+      'default' => '',
+      'description' => 'Deposit batch identifier, used to send one notification per batch.',
+    ],
+    'notified' => [
+      'type' => 'int',
+      'size' => 'tiny',
+      'not null' => TRUE,
+      'default' => 0,
+      'description' => 'Whether the batch notification email was sent.',
+    ],
+  ];
+  foreach ($fields as $name => $spec) {
+    if (!$schema->fieldExists('media_drop_uploads', $name)) {
+      $schema->addField('media_drop_uploads', $name, $spec);
+    }
+  }
+  $connection->update('media_drop_uploads')
+    ->fields(['processing_status' => 'ready'])
+    ->condition('processing_status', '')
+    ->execute();
+  return t('Added deferred-processing tracking columns to media_drop_uploads.');
+}
+
+/**
+ * Adds the permanent deferred-processing status header to the Manage view.
+ *
+ * The header (counts + relaunch button) lives in the view itself so it
+ * stays visible on /admin/config/media/media-drop/manage whatever the
+ * directory listing, instead of a controller-side warning banner.
+ */
+function media_drop_update_10002(): string {
+  $view = \Drupal::entityTypeManager()->getStorage('view')->load('media_drop_manage');
+  if (!$view) {
+    return t('View media_drop_manage not found; nothing to do.');
+  }
+  $display = $view->get('display');
+  $header = $display['default']['display_options']['header'] ?? [];
+  if (isset($header['processing_status'])) {
+    return t('Deferred-processing header already present on media_drop_manage.');
+  }
+  $handler = [
+    'id' => 'processing_status',
+    'table' => 'views',
+    'field' => 'media_drop_processing_status',
+    'relationship' => 'none',
+    'group_type' => 'group',
+    'admin_label' => 'Statut du traitement différé',
+    'plugin_id' => 'media_drop_processing_status',
+    'empty' => FALSE,
+  ];
+  $display['default']['display_options']['header'] = ['processing_status' => $handler] + $header;
+  $view->set('display', $display);
+  $view->save();
+  return t('Added deferred-processing status header to media_drop_manage.');
 }

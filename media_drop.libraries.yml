@@ -26,3 +26,14 @@ media-drop:
   css:
     theme:
       css/media-drop-view-filter.css: {}
+
+processing_status:
+  version: 1.1
+  js:
+    js/media-drop-processing.js: {}
+  css:
+    theme:
+      css/media-drop-processing.css: {}
+  dependencies:
+    - core/drupal
+    - core/once
