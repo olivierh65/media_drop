@@ -3,6 +3,7 @@
 namespace Drupal\media_drop\Plugin\views\field;
 
 use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\Url;
 use Drupal\views\Plugin\views\field\FieldPluginBase;
 use Drupal\views\ResultRow;
 use Drupal\media_drop\Traits\MediaFieldFilterTrait;
@@ -101,17 +102,47 @@ class MediaInfoField extends FieldPluginBase {
         return '';
       }
 
+      // Deferred-processing badge (status field discovered by type on
+      // the bundle; absent on bundles processed synchronously).
+      $badge = '';
+      if (\Drupal::hasService('media_album_av_common.media_processing')) {
+        $status = \Drupal::service('media_album_av_common.media_processing')->getStatus($media);
+        $labels = [
+          'pending' => $this->t('En attente de traitement'),
+          'processing' => $this->t('Traitement en cours'),
+          'failed' => $this->t('Échec du traitement'),
+        ];
+        if (isset($labels[$status])) {
+          $badge = '<span class="media-processing-badge media-processing-badge--' . $status . '">' . htmlspecialchars((string) $labels[$status], ENT_QUOTES, 'UTF-8') . '</span>';
+          // Per-media (re)launch: only this media is enqueued, unlike
+          // the header button which drains the whole queue. The link
+          // carries a per-media CSRF token checked by the route.
+          if (in_array($status, ['pending', 'failed'], TRUE)) {
+            $url = Url::fromRoute('media_drop.run_processing_one', ['media_id' => $media_id], [
+              'query' => ['token' => \Drupal::service('csrf_token')->get('media_drop_run_processing_one_' . $media_id)],
+            ])->toString();
+            $link_label = $status === 'failed' ? $this->t('Relancer le traitement') : $this->t('Lancer le traitement');
+            $badge .= ' <a class="media-processing-relaunch" href="' . $url . '">' . htmlspecialchars((string) $link_label, ENT_QUOTES, 'UTF-8') . '</a>';
+          }
+        }
+      }
+
       // Get filterable fields for this media's bundle.
       $filterable_fields = $this->getFilterableCustomFields($bundle);
 
       if (empty($filterable_fields)) {
-        return '';
+        return $badge !== '' ? ['#markup' => $badge] : '';
       }
 
       // Build the output with field values.
       $output = [];
 
       foreach ($filterable_fields as $field_name => $field_definition) {
+        // The processing-status field is shown as a badge above, not as
+        // a raw "pending"/"failed" value in the details list.
+        if ($field_definition->getType() === 'media_album_av_processing_status') {
+          continue;
+        }
         if (!$media->hasField($field_name)) {
           continue;
         }
@@ -135,11 +166,16 @@ class MediaInfoField extends FieldPluginBase {
       }
 
       if (empty($output)) {
-        return '';
+        return $badge !== '' ? ['#markup' => $badge] : '';
       }
 
-      // Format the output.
-      return $this->formatOutput($output);
+      // Format the output, badge first when processing is not finished.
+      $formatted = $this->formatOutput($output);
+      if ($badge !== '') {
+        $formatted['#markup'] = $badge . $formatted['#markup'];
+        $formatted['#attached']['library'][] = 'media_drop/processing_status';
+      }
+      return $formatted;
     }
     catch (\Exception $e) {
       // If there's an error rendering this field, return empty string

@@ -20,6 +20,8 @@ use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\media_album_av_common\Service\AlbumMediaManager;
 use Drupal\media_album_av_common\Service\AlbumStorageResolver;
+use Drupal\media_album_av_common\Service\MediaSaver;
+use Drupal\media_album_av_common\Service\MediaProcessingService;
 use Drupal\media_album_av_common\Service\MediaUploadService;
 use Drupal\media_album_av_common\Service\UploadProgressService;
 use Drupal\media_album_av_common\Service\DirectoryService;
@@ -170,6 +172,22 @@ class UploadController extends ControllerBase {
   protected $uploadProgressService;
 
   /**
+   * Shared media saver (media_album_av_common), for local EXIF rotation
+   * and for suppressing the source-reading presave hooks on the
+   * bookkeeping save of a deferred media.
+   *
+   * @var \Drupal\media_album_av_common\Service\MediaSaver|null
+   */
+  protected $mediaSaver;
+
+  /**
+   * Deferred-processing service (media_album_av_common), when available.
+   *
+   * @var \Drupal\media_album_av_common\Service\MediaProcessingService|null
+   */
+  protected $mediaProcessingService;
+
+  /**
    * Constructs a new UploadController.
    */
   public function __construct(
@@ -191,6 +209,8 @@ class UploadController extends ControllerBase {
     AlbumMediaManager $album_media_manager,
     MediaUploadService $media_upload_service,
     UploadProgressService $upload_progress_service,
+    ?MediaSaver $media_saver = NULL,
+    ?MediaProcessingService $media_processing_service = NULL,
     ?RemoteFileStatusService $remote_file_status = NULL,
   ) {
     $this->database = $database;
@@ -211,6 +231,8 @@ class UploadController extends ControllerBase {
     $this->albumMediaManager = $album_media_manager;
     $this->mediaUploadService = $media_upload_service;
     $this->uploadProgressService = $upload_progress_service;
+    $this->mediaSaver = $media_saver;
+    $this->mediaProcessingService = $media_processing_service;
     $this->remoteFileStatus = $remote_file_status;
   }
 
@@ -237,6 +259,8 @@ class UploadController extends ControllerBase {
       $container->get('media_album_av_common.album_media_manager'),
       $container->get('media_album_av_common.media_upload'),
       $container->get('media_album_av_common.upload_progress'),
+      $container->has('media_album_av_common.media_saver') ? $container->get('media_album_av_common.media_saver') : NULL,
+      $container->has('media_album_av_common.media_processing') ? $container->get('media_album_av_common.media_processing') : NULL,
       $container->has('media_album_s3.remote_file_status') ? $container->get('media_album_s3.remote_file_status') : NULL,
     );
   }
@@ -614,6 +638,11 @@ class UploadController extends ControllerBase {
     $results = [];
     // Accumulate files for single notification email.
     $uploaded_files_for_notification = [];
+    // One batch per deposit request: the batch notification email is
+    // sent by media_drop_entity_update() once every media of the batch
+    // has been enriched by the background worker (status "ready").
+    $batch_id = uniqid('batch_', TRUE);
+    $compute_phash_requested = filter_var($request->request->get('compute_phash', '0'), FILTER_VALIDATE_BOOLEAN);
 
     if (!is_array($files)) {
       $files = [$files];
@@ -700,6 +729,29 @@ class UploadController extends ControllerBase {
           continue;
         }
 
+        // Deferred processing applies when the bundle carries a field of
+        // type media_album_av_processing_status (discovered by type).
+        // Detection happens by bundle name only through the shared
+        // service; bundles without the field keep the historical
+        // synchronous processing below.
+        $status_field = $this->mediaProcessingService?->findStatusFieldName($media_type);
+        $deferred = $status_field !== NULL;
+        if (!$deferred) {
+          $this->logger->notice('Bundle @bundle has no processing-status field; synchronous processing kept for @file', [
+            '@bundle' => $media_type,
+            '@file' => $filename,
+          ]);
+        }
+        else {
+          // Rotate on the local temp file before the copy to the final
+          // scheme (in-place, exact same treatment as the MediaSaver
+          // staging pipeline): avoids a second read of the stored file.
+          $local_tmp = $file->getRealPath();
+          if ($local_tmp && $this->mediaSaver) {
+            $this->mediaSaver->applyExifOrientation($local_tmp);
+          }
+        }
+
         // Copy uploaded file to final destination
         // via MediaUploadService/MediaSaver, which preserves the name and MIME type.
         $data = file_get_contents($file->getRealPath());
@@ -765,17 +817,34 @@ class UploadController extends ControllerBase {
           $media->set($field_name, $file_entity->id());
         }
 
-        // Optional perceptual fingerprint from the local temp file
-        // (shared code with the light-table album upload).
-        if (filter_var($request->request->get('compute_phash', '0'), FILTER_VALIDATE_BOOLEAN)) {
-          $this->progressPhase($request, 'hashing', (string) $this->t('Calculating hash…'));
-          $phash = $this->mediaUploadService->computePhashForLocalFile($file->getRealPath() ?: NULL, $media_type);
-          if ($phash !== NULL && $media->hasField('field_media_album_av_phash')) {
-            $media->set('field_media_album_av_phash', $phash);
+        if ($deferred) {
+          // Background enrichment: mark pending, save without triggering
+          // the source-reading presave hooks (ffmpeg thumbnail, EXIF
+          // download), then enqueue. The worker computes thumbnail, EXIF
+          // fields and the optional pHash from a local copy.
+          $media->set($status_field, MediaProcessingService::STATUS_PENDING);
+          MediaSaver::$suppressSourceReadHooks = TRUE;
+          try {
+            $media->save();
           }
+          finally {
+            MediaSaver::$suppressSourceReadHooks = FALSE;
+          }
+          $this->mediaProcessingService->enqueue($media, ['compute_phash' => $compute_phash_requested]);
         }
-
-        $media->save();
+        else {
+          // Historical synchronous path (bundle without the status
+          // field): optional perceptual fingerprint from the local temp
+          // file, then a normal save (presave hooks run as before).
+          if ($compute_phash_requested) {
+            $this->progressPhase($request, 'hashing', (string) $this->t('Calculating hash…'));
+            $phash = $this->mediaUploadService->computePhashForLocalFile($file->getRealPath() ?: NULL, $media_type);
+            if ($phash !== NULL && $media->hasField('field_media_album_av_phash')) {
+              $media->set('field_media_album_av_phash', $phash);
+            }
+          }
+          $media->save();
+        }
 
         // If an album context is present, attach the media to the album.
         if ($album_id !== NULL) {
@@ -805,6 +874,10 @@ class UploadController extends ControllerBase {
             'session_id' => $session_id,
             'subfolder' => substr($folder_segments ? implode('/', $folder_segments) : (string) $subfolder, 0, 255),
             'created' => $this->time->getRequestTime(),
+            'processing_status' => $deferred ? MediaProcessingService::STATUS_PENDING : MediaProcessingService::STATUS_READY,
+            'compute_phash' => $compute_phash_requested ? 1 : 0,
+            'batch_id' => $batch_id,
+            'notified' => 0,
           ])
           ->execute();
 
@@ -819,7 +892,11 @@ class UploadController extends ControllerBase {
           'success' => TRUE,
           'filename' => $filename,
           'media_id' => $media->id(),
+          // Deferred media has no real thumbnail yet: the client preview
+          // stands until the worker publishes it, except for a video which
+          // gets the generic video icon (see getMediaThumbnail()).
           'thumbnail' => $this->getMediaThumbnail($media),
+          'status' => $deferred ? MediaProcessingService::STATUS_PENDING : MediaProcessingService::STATUS_READY,
         ];
 
         $this->logger->info('File @file uploaded successfully by user @user to depot @depot', [
@@ -999,12 +1076,24 @@ class UploadController extends ControllerBase {
             }
           }
         }
+        // Processing status: the tracking-row mirror is kept in sync by
+        // media_drop_entity_update(); fall back to the entity field.
+        $status = $upload->processing_status ?? MediaProcessingService::STATUS_READY;
+        if ($this->mediaProcessingService) {
+          $status = $this->mediaProcessingService->getStatus($media);
+        }
+        if ($status === MediaProcessingService::STATUS_CANCELLED) {
+          continue;
+        }
         $media_list[] = [
           'id' => $media->id(),
           'name' => $media->label(),
           'subfolder' => $upload->subfolder,
           'created' => $upload->created,
+          // No real thumbnail until the worker has enriched the media;
+          // videos get the generic video icon in the meantime.
           'thumbnail' => $this->getMediaThumbnail($media),
+          'status' => $status,
         ];
       }
     }
@@ -1041,6 +1130,36 @@ class UploadController extends ControllerBase {
 
     if (!$upload) {
       return new JsonResponse(['error' => $this->t('Media not found or you don\'t have permission.')], 403);
+    }
+
+    // Deferred media (pending/processing/failed): flip to "cancelled"
+    // first. The queue worker re-checks this status before starting and
+    // before publishing, so it abandons its queue item instead of
+    // resurrecting a deleted media. A still-queued item is harmless: it
+    // will no-op on the cancelled status.
+    $pre_status = $upload->processing_status ?? MediaProcessingService::STATUS_READY;
+    if (in_array($pre_status, [MediaProcessingService::STATUS_PENDING, MediaProcessingService::STATUS_PROCESSING, MediaProcessingService::STATUS_FAILED], TRUE)) {
+      $this->database->update('media_drop_uploads')
+        ->fields(['processing_status' => MediaProcessingService::STATUS_CANCELLED])
+        ->condition('id', $upload->id)
+        ->execute();
+      $pending_media = Media::load($media_id);
+      if ($pending_media && $this->mediaProcessingService) {
+        $this->mediaProcessingService->setStatus($pending_media, MediaProcessingService::STATUS_CANCELLED);
+        MediaSaver::$suppressSourceReadHooks = TRUE;
+        try {
+          $pending_media->save();
+        }
+        catch (\Exception $e) {
+          $this->logger->warning('Could not flag media @mid as cancelled: @msg', [
+            '@mid' => $media_id,
+            '@msg' => $e->getMessage(),
+          ]);
+        }
+        finally {
+          MediaSaver::$suppressSourceReadHooks = FALSE;
+        }
+      }
     }
 
     try {
@@ -1195,13 +1314,47 @@ class UploadController extends ControllerBase {
    * Get media thumbnail.
    */
   protected function getMediaThumbnail($media) {
-    $thumbnail = $media->get('thumbnail')->entity;
+    $has_real_thumbnail = $media && function_exists('media_album_av_common_has_real_thumbnail')
+      ? media_album_av_common_has_real_thumbnail($media)
+      : ($media && $media->hasField('thumbnail') && !$media->get('thumbnail')->isEmpty());
+    $thumbnail = $has_real_thumbnail ? $media->get('thumbnail')->entity : NULL;
     if ($thumbnail) {
       $uri = $thumbnail->getFileUri();
       $url = ImageStyle::load('medium')->buildUrl($uri);
       return $this->fileUrlGenerator->generateAbsoluteString($url);
     }
+    if ($this->isVideoMedia($media)) {
+      // Video thumbnail is computed in batch: show the generic video
+      // placeholder until the worker has generated the real thumbnail.
+      return media_album_av_common_video_placeholder_url();
+    }
     return NULL;
+  }
+
+  /**
+   * Whether a media is a video (video source plugin or video MIME file).
+   */
+  protected function isVideoMedia($media): bool {
+    if (!$media) {
+      return FALSE;
+    }
+    try {
+      $source = $media->getSource();
+      if ($source->getPluginId() === 'video_file') {
+        return TRUE;
+      }
+      $source_field = $source->getSourceFieldDefinition($media->bundle->entity)->getName();
+      if ($source_field !== '' && $media->hasField($source_field)) {
+        $file = $media->get($source_field)->entity;
+        if ($file && str_starts_with((string) $file->getMimeType(), 'video/')) {
+          return TRUE;
+        }
+      }
+    }
+    catch (\Throwable $e) {
+      // Missing source/plugin: not a video.
+    }
+    return FALSE;
   }
 
   /**
@@ -1369,7 +1522,7 @@ class UploadController extends ControllerBase {
   protected function cleanupMissingMedia($depot, $depot_dir = FALSE) {
     // Get all media associated with this depot.
     $query = $this->database->select('media_drop_uploads', 'u')
-      ->fields('u', ['media_id', 'id', 'subfolder', 'user_name'])
+      ->fields('u', ['media_id', 'id', 'subfolder', 'user_name', 'processing_status'])
       ->condition('depot_id', $depot->id);
 
     $uploads = $query->execute()->fetchAll();
@@ -1378,6 +1531,13 @@ class UploadController extends ControllerBase {
     $deletedCount = 0;
 
     foreach ($uploads as $upload) {
+      // Never purge a media whose deferred processing has not finished
+      // (or failed and awaits an operator action): its file may be
+      // staged/in-flight and the missing-file verdicts below would be
+      // false positives.
+      if (in_array($upload->processing_status ?? '', [MediaProcessingService::STATUS_PENDING, MediaProcessingService::STATUS_PROCESSING, MediaProcessingService::STATUS_FAILED], TRUE)) {
+        continue;
+      }
       $media = $mediaStorage->load($upload->media_id);
 
       if (!$media) {

@@ -154,10 +154,12 @@
           },
 
           onQueueComplete: function () {
-            // Reload the media list after ALL files are uploaded.
+            // Reload the media list after ALL files are uploaded. The
+            // batch notification email is sent server-side by
+            // media_drop_entity_update() once the background worker has
+            // enriched every media of the batch (loadUserMedia polls
+            // until no pending/processing item remains).
             self.loadUserMedia(config);
-            // Trigger the notification via AJAX.
-            self.triggerNotification($container, config);
           },
 
           onFolderCollected: function (files) {
@@ -302,6 +304,7 @@
     },
 
     loadUserMedia: function (config) {
+      const self = this;
       $.ajax({
         url: config.list_media_url,
         method: "GET",
@@ -331,6 +334,21 @@
               if (media.subfolder) {
                 $item.append(
                   $("<div>", { class: "media-folder", text: media.subfolder })
+                );
+              }
+
+              // Deferred-processing status (thumbnail absent until ready).
+              const statusLabels = {
+                pending: Drupal.t("En attente de traitement"),
+                processing: Drupal.t("Traitement en cours"),
+                failed: Drupal.t("Échec du traitement"),
+              };
+              if (media.status && statusLabels[media.status]) {
+                $item.append(
+                  $("<div>", {
+                    class: "media-status media-status--" + media.status,
+                    text: statusLabels[media.status],
+                  })
                 );
               }
 
@@ -368,6 +386,18 @@
 
               $gallery.append($item);
             });
+
+            // Poll until the background worker has enriched everything
+            // (thumbnail/EXIF available server-side).
+            const stillProcessing = response.media.some(function (m) {
+              return m.status === "pending" || m.status === "processing";
+            });
+            if (stillProcessing && !config._mediaDropPollTimer) {
+              config._mediaDropPollTimer = setTimeout(function () {
+                config._mediaDropPollTimer = null;
+                self.loadUserMedia(config);
+              }, 5000);
+            }
           }
         },
       });

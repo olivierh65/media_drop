@@ -17,7 +17,7 @@ use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Form\FormBuilderInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Drupal\media_album_av_common\Traits\AlbumTrait;
-
+use Symfony\Component\HttpFoundation\JsonResponse;
 /**
  * Controller for media management page.
  */
@@ -228,8 +228,137 @@ class ManageMediaController extends ControllerBase {
 
     $view_build = $view_executable->buildRenderable('page_1', []);
 
+    // The deferred-processing status header (counts + relaunch button)
+    // is rendered by the media_drop_processing_status Views area in the
+    // view header itself, so it stays permanently visible on the Manage
+    // page whatever the directory listing. Nothing to add here.
     return $view_build;
 
+  }
+
+  /**
+   * (Re)launches deferred processing for a single media.
+   *
+   * Reached from the per-media badge link in the Manage view (info
+   * popup). The whole queue is handled by cron / the header button
+   * (RunProcessingForm); this endpoint only enqueues the one media.
+   * State-changing GET protected by a per-media CSRF token, same
+   * pattern as one-time operator links.
+   */
+  public function runProcessingOne($media_id, Request $request) {
+    $is_ajax = $this->isAjaxRequest($request);
+    // Two modes share this endpoint: deferred enrichment (default) and
+    // video re-encode (?mode=reencode), each with its own token value.
+    $reencode = $request->query->get('mode') === 'reencode';
+    $token_key = $reencode ? 'media_drop_run_video_' : 'media_drop_run_processing_one_';
+    $token = $request->query->get('token', '');
+    $expected = \Drupal::service('csrf_token')->get($token_key . $media_id);
+    if (!is_string($token) || !hash_equals($expected, $token)) {
+      if ($is_ajax) {
+        return new JsonResponse(['error' => 'Invalid token.'], 403);
+      }
+      throw new AccessDeniedHttpException('Invalid token.');
+    }
+    if (!$this->currentUser()->hasPermission('manage media')) {
+      if ($is_ajax) {
+        return new JsonResponse(['error' => (string) $this->t('Permission denied.')], 403);
+      }
+      throw new AccessDeniedHttpException('You do not have permission to run media processing.');
+    }
+    if (!\Drupal::hasService('media_album_av_common.media_processing')) {
+      return $is_ajax
+        ? new JsonResponse(['error' => (string) $this->t('Deferred media processing is not available.')], 503)
+        : $this->redirect('media_drop.manage_media');
+    }
+    $service = \Drupal::service('media_album_av_common.media_processing');
+    $media = $this->entityTypeManager->getStorage('media')->load($media_id);
+    if (!$media) {
+      return $is_ajax
+        ? new JsonResponse(['error' => (string) $this->t('Media @id not found.', ['@id' => $media_id])], 404)
+        : $this->redirect('media_drop.manage_media');
+    }
+    // Actually RUN the treatment on this one media, synchronously.
+    // Preserve a pHash requested at deposit time, when known.
+    $compute_phash = (bool) \Drupal::database()->select('media_drop_uploads', 'u')
+      ->fields('u', ['compute_phash'])
+      ->condition('media_id', $media_id)
+      ->execute()
+      ->fetchField();
+    $result = $service->processMedia((int) $media_id, [
+      'compute_phash' => $compute_phash,
+      'reencode' => $reencode,
+    ]);
+    if ($is_ajax) {
+      return new JsonResponse([
+        'mid' => (int) $media_id,
+        'status' => $result,
+        'reencode' => $reencode,
+      ]);
+    }
+    if ($result === \Drupal\media_album_av_common\Service\MediaProcessingService::STATUS_READY) {
+      $this->messenger()->addStatus($reencode
+        ? $this->t('Vidéo @id ré-encodée et miniature régénérée.', ['@id' => $media_id])
+        : $this->t('Media @id traité.', ['@id' => $media_id]));
+    }
+    else {
+      $this->messenger()->addError($this->t('Le traitement du média @id a échoué (voir les logs).', ['@id' => $media_id]));
+    }
+    return $this->redirect('media_drop.manage_media');
+  }
+
+  /**
+   * AJAX: drains the deferred-processing queue through its worker.
+   *
+   * Called by the permanent Manage header form (fetch). Equivalent to
+   * `drush queue:run media_album_av_media_processing`, bounded for a web
+   * request. Returns counts so the JS can update only the header zone,
+   * without a page reload. Items beyond the budget stay in the queue.
+   */
+  public function runProcessingAjax(Request $request) {
+    if (!$this->currentUser()->hasPermission('manage media')) {
+      return new JsonResponse(['error' => (string) $this->t('Permission denied.')], 403);
+    }
+    $token = $request->request->get('token', '');
+    $expected = \Drupal::service('csrf_token')->get('media_drop_run_processing_ajax');
+    if (!is_string($token) || !hash_equals($expected, $token)) {
+      return new JsonResponse(['error' => 'Invalid token.'], 403);
+    }
+    if (!\Drupal::hasService('media_album_av_common.media_processing')) {
+      return new JsonResponse(['error' => (string) $this->t('Deferred media processing is not available.')], 503);
+    }
+    $service = \Drupal::service('media_album_av_common.media_processing');
+    $result = $service->runManualProcessing(25, 50);
+    return new JsonResponse([
+      'processed' => $result['processed'],
+      'failed' => $result['failed'],
+      'remaining' => $result['remaining'],
+      'counts' => $service->countByStatus(),
+      'queue_count' => $service->getQueueCount(),
+    ]);
+  }
+
+  /**
+   * AJAX: current deferred-processing counts for the Manage header.
+   */
+  public function processingStatus() {
+    if (!$this->currentUser()->hasPermission('manage media')) {
+      return new JsonResponse(['error' => (string) $this->t('Permission denied.')], 403);
+    }
+    $service = \Drupal::hasService('media_album_av_common.media_processing')
+      ? \Drupal::service('media_album_av_common.media_processing')
+      : NULL;
+    return new JsonResponse([
+      'counts' => $service ? $service->countByStatus() : [],
+      'queue_count' => $service ? $service->getQueueCount() : 0,
+    ]);
+  }
+
+  /**
+   * Whether the request expects a JSON fragment (partial page update).
+   */
+  protected function isAjaxRequest(Request $request): bool {
+    return $request->isXmlHttpRequest()
+      || str_contains($request->headers->get('Accept', ''), 'application/json');
   }
 
   /**

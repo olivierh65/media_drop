@@ -81,6 +81,41 @@ media_drop.manage_media:
     _permission: 'administer media drop'
 
 
+media_drop.run_processing:
+  path: '/admin/config/media/media-drop/run-processing'
+  defaults:
+    _form: '\Drupal\media_drop\Form\RunProcessingForm'
+    _title: 'Lancer le traitement des médias'
+  requirements:
+    _permission: 'manage media'
+
+media_drop.run_processing_one:
+  path: '/admin/config/media/media-drop/run-processing-one/{media_id}'
+  defaults:
+    _controller: '\Drupal\media_drop\Controller\ManageMediaController::runProcessingOne'
+    _title: 'Lancer le traitement d''un média'
+  requirements:
+    _permission: 'manage media'
+    media_id: '[0-9]+'
+
+media_drop.ajax_run_processing:
+  path: '/admin/config/media/media-drop/run-processing-ajax'
+  defaults:
+    _controller: '\Drupal\media_drop\Controller\ManageMediaController::runProcessingAjax'
+    _title: 'Lancer le traitement des médias (AJAX)'
+  requirements:
+    _permission: 'manage media'
+  methods: [POST]
+
+media_drop.ajax_processing_status:
+  path: '/admin/config/media/media-drop/processing-status'
+  defaults:
+    _controller: '\Drupal\media_drop\Controller\ManageMediaController::processingStatus'
+    _title: 'Statut du traitement différé (AJAX)'
+  requirements:
+    _permission: 'manage media'
+  methods: [GET]
+
 media_drop.create_manage_view:
   path: '/admin/config/media/media-drop/create-manage-view'
   defaults:

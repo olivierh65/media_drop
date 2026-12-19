@@ -24,6 +24,17 @@ trait MediaViewsCleanupTrait {
       }
 
       try {
+        // Never filter out a media whose deferred processing has not
+        // finished (or failed): it stays visible in Manage with its
+        // status badge, and the file checks below (realpath-based) would
+        // be false negatives for remote schemes.
+        if (\Drupal::hasService('media_album_av_common.media_processing')) {
+          $status = \Drupal::service('media_album_av_common.media_processing')->getStatus($media);
+          if (in_array($status, ['pending', 'processing', 'failed'], TRUE)) {
+            $filtered_results[] = $row;
+            continue;
+          }
+        }
         $source_field = $media->getSource()->getConfiguration()['source_field'];
         if ($media->hasField($source_field) && !$media->get($source_field)->isEmpty()) {
           $file_entity = $media->get($source_field)->entity;

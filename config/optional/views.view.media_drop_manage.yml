@@ -1134,18 +1134,15 @@ display:
           hide_empty: false
       relationships: {  }
       header:
-        area:
-          id: area
+        processing_status:
+          id: processing_status
           table: views
-          field: area
+          field: media_drop_processing_status
           relationship: none
           group_type: group
-          admin_label: ''
-          plugin_id: text
+          admin_label: 'Statut du traitement différé'
+          plugin_id: media_drop_processing_status
           empty: false
-          content:
-            value: '<p>Sélectionnez les médias à déplacer et choisissez l''action "Déplacer vers un répertoire".</p>'
-            format: basic_html
       footer: {  }
       display_extenders: {  }
     cache_metadata:
