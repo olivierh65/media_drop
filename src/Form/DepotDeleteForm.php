@@ -72,7 +72,8 @@ class DepotDeleteForm extends ConfirmFormBase {
 
     if (!$this->depot) {
       $this->messenger()->addError($this->t('Depot not found.'));
-      return $this->redirect('media_drop.depot_list');
+      $form_state->setRedirect('media_drop.depot_list');
+      return [];
     }
 
     // Count associated uploads.

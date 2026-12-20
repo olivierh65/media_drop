@@ -61,7 +61,8 @@ class DepotCleanupForm extends FormBase {
 
     if (!$depot) {
       $this->messenger()->addError($this->t('Depot not found.'));
-      return $this->redirect('media_drop.depot_list');
+      $form_state->setRedirect('media_drop.depot_list');
+      return [];
     }
 
     $scan = $this->cleanupService->scanDepot($depot);

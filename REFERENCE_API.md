@@ -203,22 +203,6 @@
 
 ---
 
-### TaxonomyService / DirectoryService
-📄 Fichier: `src/Service/TaxonomyService.php`
-
-| # | Méthode | Paramètres | Retour | Description |
-|---|---------|-----------|--------|-------------|
-| 1 | `__construct()` | `$entity_type_manager` (EntityTypeManagerInterface), `$logger` (LoggerInterface) | **void** | Constructeur - Injecte entity type manager et logger |
-| 2 | `getMediaDirectoriesVocabulary()` | *(aucun)* | **string\|NULL** | Récupère ID vocabulaire pour media_directories depuis config |
-| 3 | `ensureDirectoryTerm()` | `$depot_id` (int), `$user_folder_name` (string), `$subfolder_name` (string = NULL) | **int\|NULL** | Crée ou récupère terme taxonomie pour dossier utilisateur/sous-dossier du dépôt |
-| 4 | `getOrCreateTerm()` | `$vocabulary_id` (string), `$term_name` (string), `$parent_tid` (int = 0) | **int\|NULL** | Crée ou retrouve terme taxonomie |
-| 5 | `createDepotDirectoryStructure()` | `$depot_id` (int), `$depot_name` (string) | **int\|NULL** | Crée structure termes pour nouveau dépôt |
-| 6 | `cleanupEmptyTerms()` | `$vocabulary_id` (string) | **void** | Supprime termes taxonomie sans aucun média associé |
-| 7 | `moveMediaFilesToDirectory()` | `$media` (MediaInterface), `$new_term_id` (int = NULL) | **bool** | Déplace fichiers physiques média vers répertoire correspondant au terme taxonomie |
-| 8 | `buildDirectoryPathFromTerm()` | `$term_id` (int = NULL) | **string** | Construit chemin physique basé sur terme taxonomie (parcourt arborescence) |
-
----
-
 ## Traits et Utilitaires
 
 ### MediaFieldFilterTrait
@@ -392,7 +376,7 @@ Ce module fournit un système complet de **dépôt utilisateur** pour uploads m�
 2. **Configurer dépôts**: Consultez DepotForm et DepotController
 3. **Gérer médias**: Consultez ManageMediaController et NotificationService
 4. **Filtrer Views**: Consultez DirectoryFilter, IncludeChildrenFilter, DirectoryArgument
-5. **Personnaliser uploads**: Consultez UploadController::ajaxUpload() et services TaxonomyService
+5. **Personnaliser uploads**: Consultez UploadController::ajaxUpload() et le service DirectoryService (alias `media_drop.taxonomy_service`)
 
 ---
 

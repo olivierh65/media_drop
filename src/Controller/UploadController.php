@@ -102,7 +102,9 @@ class UploadController extends ControllerBase {
   /**
    * The taxonomy service.
    *
-   * @var \Drupal\media_drop\Service\TaxonomyService
+   * The service is aliased to media_album_av_common.directory_service.
+   *
+   * @var \Drupal\media_album_av_common\Service\DirectoryService
    */
   protected $taxonomyService;
 
