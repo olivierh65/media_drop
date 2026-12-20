@@ -218,7 +218,7 @@ Select an album: Birthday 2025
 Directory: Albums/Birthday/archives
 Media fields:
   - Keyword: "2025"
-  - Category: "Private event"
+  - Moment: "Private event"
 Metadata:
   - Title: "Festivities"
   - Alt: "Birthday photos"
