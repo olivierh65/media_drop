@@ -10,6 +10,7 @@ use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Link;
 use Drupal\Core\Url;
+use Drupal\media_drop\Traits\FileFieldPathsTrait;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\HttpFoundation\Request;
 
@@ -17,6 +18,8 @@ use Symfony\Component\HttpFoundation\Request;
  * Controller for the depot list.
  */
 class DepotController extends ControllerBase {
+
+  use FileFieldPathsTrait;
 
   /**
    * The database connection.
@@ -259,47 +262,6 @@ class DepotController extends ControllerBase {
     ));
 
     return $response;
-  }
-
-  /**
-   * Check if a media type has filefield_paths enabled on its file field.
-   *
-   * @param string $media_type_id
-   *   The media type ID.
-   *
-   * @return bool
-   *   TRUE if filefield_paths is enabled.
-   */
-  protected function hasFileFieldPathsEnabled($media_type_id) {
-    if (empty($media_type_id)) {
-      return FALSE;
-    }
-
-    $media_type = $this->entityTypeManager->getStorage('media_type')->load($media_type_id);
-    if (!$media_type) {
-      return FALSE;
-    }
-
-    $source_field = $media_type->getSource()->getConfiguration()['source_field'] ?? NULL;
-    if (!$source_field) {
-      return FALSE;
-    }
-
-    $field_configs = $this->entityTypeManager->getStorage('field_config')
-      ->loadByProperties([
-        'entity_type' => 'media',
-        'bundle' => $media_type_id,
-        'field_name' => $source_field,
-      ]);
-
-    foreach ($field_configs as $field_config) {
-      $settings = $field_config->getThirdPartySettings('filefield_paths');
-      if (!empty($settings) && !empty($settings['enabled'])) {
-        return TRUE;
-      }
-    }
-
-    return FALSE;
   }
 
 }

@@ -639,27 +639,7 @@ class DepotCleanupService {
       return FALSE;
     }
 
-    $items = @scandir($directory);
-    if ($items === FALSE) {
-      return FALSE;
-    }
-
-    foreach ($items as $item) {
-      if ($item === '.' || $item === '..') {
-        continue;
-      }
-      $path = $directory . '/' . $item;
-      if (is_dir($path)) {
-        if ($this->directoryHasFiles($path)) {
-          return TRUE;
-        }
-      }
-      else {
-        return TRUE;
-      }
-    }
-
-    return FALSE;
+    return $this->directoryHasFiles($directory);
   }
 
   /**
