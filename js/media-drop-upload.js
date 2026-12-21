@@ -101,6 +101,7 @@
           maxVideoSize: config.max_video_size || 250,
           maxThumbnailFilesize: config.max_file_size || 50,
           acceptedFiles: config.accepted_files || "image/*,video/*",
+          chunkSize: config.chunk_size,
           $rootContainer: $container,
           dropzoneContainerSelector: ".media-drop-dropzone",
           showClearButton: true,

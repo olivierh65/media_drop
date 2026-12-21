@@ -537,12 +537,15 @@ class UploadController extends ControllerBase {
     $album_policy = $this->albumStorageResolver->resolve($album_id);
 
     // Pass settings to JavaScript.
+    $chunk_mb = (int) (\Drupal::config('media_album_av.settings')->get('upload_chunk_size_mb') ?? 2);
+    $chunk_mb = max(1, min(64, $chunk_mb));
     $build['#attached']['drupalSettings']['media_drop'] = [
       'depot_token' => $depot_token,
       'depot_name' => $depot->name,
       'album_id' => $album_id,
       'storage_scheme' => $album_policy['scheme'],
       'thumbnail_storage' => $album_policy['thumbnail_storage'],
+      'chunk_size' => $chunk_mb * 1024 * 1024,
       'max_file_size' => max(
         (int) $photo_settings['max_filesize'],
         (int) $video_settings['max_filesize']
