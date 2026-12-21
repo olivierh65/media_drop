@@ -18,6 +18,7 @@ use Symfony\Component\HttpFoundation\RequestStack;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\media_album_av_common\Service\DirectoryService;
 use Drupal\media_drop\Service\DepotCleanupService;
+use Drupal\media_drop\Traits\FileFieldPathsTrait;
 use Drupal\Core\Extension\ModuleHandlerInterface;
 use Psr\Log\LoggerInterface;
 use Drupal\Core\File\FileSystemInterface;
@@ -26,6 +27,8 @@ use Drupal\Core\File\FileSystemInterface;
  * Form for creating/editing depots.
  */
 class DepotForm extends FormBase {
+
+  use FileFieldPathsTrait;
 
   /**
    * The database connection.
@@ -814,50 +817,6 @@ class DepotForm extends FormBase {
   }
 
   /**
-   * Check if a media type has filefield_paths enabled on its file field.
-   *
-   * @param string $media_type_id
-   *   The media type ID.
-   *
-   * @return bool
-   *   TRUE if filefield_paths is enabled on the media type's file field.
-   */
-  protected function hasFileFieldPathsEnabled($media_type_id) {
-    if (empty($media_type_id)) {
-      return FALSE;
-    }
-
-    // Get the media type.
-    $media_type = $this->entityTypeManager->getStorage('media_type')->load($media_type_id);
-    if (!$media_type) {
-      return FALSE;
-    }
-
-    // Get the source field name for this media type.
-    $source_field = $media_type->getSource()->getConfiguration()['source_field'] ?? NULL;
-    if (!$source_field) {
-      return FALSE;
-    }
-
-    // Find the field config for this media type and field.
-    $field_configs = $this->entityTypeManager->getStorage('field_config')
-      ->loadByProperties([
-        'entity_type' => 'media',
-        'bundle' => $media_type_id,
-        'field_name' => $source_field,
-      ]);
-
-    foreach ($field_configs as $field_config) {
-      $settings = $field_config->getThirdPartySettings('filefield_paths');
-      if (!empty($settings) && !empty($settings['enabled'])) {
-        return TRUE;
-      }
-    }
-
-    return FALSE;
-  }
-
-  /**
    * Get Media Directories taxonomy ID.
    */
   protected function getMediaDirectoriesVocabulary() {
@@ -1030,45 +989,7 @@ class DepotForm extends FormBase {
    *   The AJAX response.
    */
   public function ajaxUpdateFileFieldPathsWarning(array &$form, FormStateInterface $form_state) {
-    $response = new AjaxResponse();
-
-    $form_state->setRebuild(TRUE);
-
-    $trigger = $form_state->getTriggeringElement();
-    if (!$trigger || empty($trigger['#media_type_context'])) {
-      return $response;
-    }
-
-    // Default | video.
-    $context = $trigger['#media_type_context'];
-
-    // Nom du wrapper dans le form array.
-    $wrapper_key = $context . '_wrapper';
-
-    // ID DOM du wrapper.
-    $wrapper_id = 'media-types-' . $context . '-wrapper';
-
-    // 🔹 1er ReplaceCommand : on retourne le wrapper du FORM
-    $response->addCommand(new ReplaceCommand(
-    '#' . $wrapper_id,
-    $form['media_types'][$wrapper_key]
-    ));
-
-    // Update the directories section using helper method.
-    $directories_content = $this->buildDirectoriesContent($form_state);
-    $response->addCommand(new ReplaceCommand(
-      '#media-drop-directories-content',
-      $directories_content
-    ));
-
-    // Update the jstree wrapper visibility.
-    $jstree_wrapper = $form['directories']['jstree_wrapper'];
-    $response->addCommand(new ReplaceCommand(
-      '#media-drop-jstree-wrapper',
-      $jstree_wrapper
-    ));
-
-    return $response;
+    return $this->buildMediaTypeAjaxResponse($form, $form_state);
   }
 
   /**
@@ -1083,6 +1004,23 @@ class DepotForm extends FormBase {
    *   The AJAX response.
    */
   public function ajaxDisableFileFieldPaths(array &$form, FormStateInterface $form_state) {
+    return $this->buildMediaTypeAjaxResponse($form, $form_state);
+  }
+
+  /**
+   * Builds the AJAX response refreshing a media type wrapper and directories.
+   *
+   * Shared by the filefield_paths warning/disable callbacks.
+   *
+   * @param array $form
+   *   The form array.
+   * @param \Drupal\Core\Form\FormStateInterface $form_state
+   *   The form state.
+   *
+   * @return \Drupal\Core\Ajax\AjaxResponse
+   *   The AJAX response.
+   */
+  protected function buildMediaTypeAjaxResponse(array &$form, FormStateInterface $form_state) {
     $response = new AjaxResponse();
 
     $form_state->setRebuild(TRUE);
@@ -1101,24 +1039,22 @@ class DepotForm extends FormBase {
     // ID DOM du wrapper.
     $wrapper_id = 'media-types-' . $context . '-wrapper';
 
-    // Return the rebuilt wrapper from the form.
+    // Replace the media type wrapper with the rebuilt one.
     $response->addCommand(new ReplaceCommand(
       '#' . $wrapper_id,
       $form['media_types'][$wrapper_key]
     ));
 
-    // Update directories section using helper method.
-    $directories_content = $this->buildDirectoriesContent($form_state);
+    // Update the directories section.
     $response->addCommand(new ReplaceCommand(
       '#media-drop-directories-content',
-      $directories_content
+      $this->buildDirectoriesContent($form_state)
     ));
 
     // Update the jstree wrapper visibility.
-    $jstree_wrapper = $form['directories']['jstree_wrapper'];
     $response->addCommand(new ReplaceCommand(
       '#media-drop-jstree-wrapper',
-      $jstree_wrapper
+      $form['directories']['jstree_wrapper']
     ));
 
     return $response;
