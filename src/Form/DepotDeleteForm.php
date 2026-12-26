@@ -102,7 +102,7 @@ class DepotDeleteForm extends ConfirmFormBase {
           '#markup' => '<div class="messages messages--warning">' .
           $this->t('The depot directory still contains @count file(s) (@size). By default files are kept. Empty folders can be removed, and folders that still contain files are kept unless you choose to delete files below.', [
             '@count' => $scan['files'],
-            '@size' => format_size($scan['bytes']),
+            '@size' => \Drupal\Component\Utility\DeprecationHelper::backwardsCompatibleCall(\Drupal::VERSION, '10.2.0', fn() => \Drupal\Core\StringTranslation\ByteSizeMarkup::create($scan['bytes']), fn() => format_size($scan['bytes'])),
           ]) .
           '</div>',
         ];
